@@ -23,14 +23,17 @@ Full schematic and parts list: [`hardware/`](hardware/README.md) (KiCad 8+).
 
 ## Flash
 
+New here? Follow **[SETUP.md](SETUP.md)**: step-by-step with what you should see at each step, a troubleshooting table and a Thai parts list.
+
 ```bash
-arduino-cli core update-index
-arduino-cli core install esp32:esp32@3.3.10   # 4.x removed the BLE library this sketch uses
+URL=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+arduino-cli core update-index --additional-urls $URL
+arduino-cli core install esp32:esp32@3.3.10 --additional-urls $URL   # 4.x removed the BLE library this sketch uses
 arduino-cli compile --fqbn esp32:esp32:makergo_c3_supermini firmware/ArduinoRemote
 arduino-cli upload -p COM3 --fqbn esp32:esp32:makergo_c3_supermini firmware/ArduinoRemote
 ```
 
-Replace `COM3` with your serial port. Or open the `.ino` in the Arduino IDE, pick your ESP32-C3 board and port, and click Upload.
+Replace `COM3` with your serial port. Or open the `.ino` in the Arduino IDE, pick **MakerGO ESP32 C3 SuperMini** and your port, make sure **USB CDC On Boot** is Enabled, and click Upload. If upload fails, hold BOOT, tap RESET, release BOOT, and upload again.
 
 ## BLE protocol
 
