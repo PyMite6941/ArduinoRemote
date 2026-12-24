@@ -25,3 +25,7 @@ Thumbs.db
 ~*.lck
 _autosave-*
 fp-info-cache
+
+# Tests
+tests/firmware/test_firmware
+tests/controller/node_modules/

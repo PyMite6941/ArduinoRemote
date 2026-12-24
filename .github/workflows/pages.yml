@@ -23,9 +23,30 @@ jobs:
       - name: Compile
         run: arduino-cli compile --fqbn esp32:esp32:makergo_c3_supermini --warnings default firmware/ArduinoRemote
 
+  firmware-tests:
+    name: Firmware tests (no board)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and run
+        run: make -C tests/firmware
+
+  controller-tests:
+    name: Controller page tests (no board)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tests/controller
+    steps:
+      - uses: actions/checkout@v7
+      # Node comes preinstalled on GitHub's Ubuntu runners.
+      - run: node --version
+      - run: npm ci
+      - run: npm test
+
   deploy:
     name: Deploy docs to GitHub Pages
-    needs: firmware
+    needs: [firmware, firmware-tests, controller-tests]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
