@@ -82,10 +82,13 @@ static BLECharacteristic* pRxChar = nullptr;
 static BLECharacteristic* pTxChar = nullptr;
 static BLECharacteristic* pRenameChar = nullptr;
 
-static bool deviceConnected = false;
-static bool oldDeviceConnected = false;
-static bool pendingRestart = false;
-static uint32_t renameRestartAt = 0;
+// Written by the BLE callbacks (which run in the Bluetooth task) and read in
+// loop(), so they are volatile: the compiler must re-read them every time
+// instead of keeping a stale copy in a register.
+static volatile bool deviceConnected = false;
+static bool oldDeviceConnected = false;           // only touched in loop()
+static volatile bool pendingRestart = false;
+static volatile uint32_t renameRestartAt = 0;
 
 // Device name (loaded from Preferences, mutable)
 static char deviceName[32] = {0};
@@ -242,8 +245,8 @@ class RenameCallbacks : public BLECharacteristicCallbacks {
       pTxChar->notify();
     }
 
-    pendingRestart = true;
-    renameRestartAt = millis() + 750;
+    renameRestartAt = millis() + 750;  // set the time first...
+    pendingRestart = true;             // ...then the flag loop() checks
   }
 };
 
