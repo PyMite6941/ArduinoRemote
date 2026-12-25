@@ -97,12 +97,16 @@ $ arduino-cli upload -p COM3 --fqbn esp32:esp32:makergo_c3_supermini firmware/Ar
   <thead><tr><th>UUID</th><th>Role</th><th>Properties</th><th>Values</th></tr></thead>
   <tbody>
     <tr><td><code>7f4f1234-1234-1234-1234-123456789abc</code></td><td>Service</td><td>&mdash;</td><td>&mdash;</td></tr>
-    <tr><td><code>7f4f1235-1234-1234-1234-123456789abc</code></td><td>RX (host &rarr; ESP32)</td><td>WRITE, WRITE_NR</td><td><code>F</code> Forward &bull; <code>B</code> Back &bull; <code>S</code> Stop</td></tr>
+    <tr><td><code>7f4f1235-1234-1234-1234-123456789abc</code></td><td>RX (host &rarr; ESP32)</td><td>WRITE, WRITE_NR (paired link only)</td><td><code>F</code> Forward &bull; <code>B</code> Back &bull; <code>S</code> Stop &bull; <code>?</code> Ping (starts pairing)</td></tr>
     <tr><td><code>7f4f1236-1234-1234-1234-123456789abc</code></td><td>TX (ESP32 &rarr; host)</td><td>NOTIFY</td><td><code>F</code>/<code>B</code> when a physical button is pressed; echo of each RX command; <code>R</code>/<code>r</code> rename OK/failed</td></tr>
-    <tr><td><code>7f4f1237-1234-1234-1234-123456789abc</code></td><td>RN (host &rarr; ESP32)</td><td>WRITE, WRITE_NR</td><td>New device name string (rename; stored in NVS)</td></tr>
+    <tr><td><code>7f4f1237-1234-1234-1234-123456789abc</code></td><td>RN (host &rarr; ESP32)</td><td>WRITE, WRITE_NR (paired link only)</td><td>New device name string (rename; stored in NVS)</td></tr>
   </tbody>
 </table>
 <p>Example (Web Bluetooth): write a single byte <code>0x46</code> ('F') to the RX characteristic; the ESP32 notifies back <code>0x46</code> on the TX characteristic.</p>
+
+<h2>4.4. Pairing</h2>
+<p>The first time a phone or computer sends a command, it asks for a 6-digit PIN. The PIN is printed on the board's Serial Monitor (115200 baud) at every boot. After that the device is remembered. Commands and renames only work over a paired, encrypted link.</p>
+<p>To start over, hold <strong>Forward + Back</strong> for 3 seconds: the board forgets every paired device, makes a new PIN and restarts. Remove the old pairing from your phone's Bluetooth settings as well.</p>
 
 <h2>4.5. Renaming the device</h2>
 <p>
@@ -122,7 +126,8 @@ $ arduino-cli upload -p COM3 --fqbn esp32:esp32:makergo_c3_supermini firmware/Ar
   <li>Wait several seconds after flashing or renaming, then scan again.</li>
   <li>Choose the device advertising the <code>7f4f1234-...</code> service. Remove stale OS Bluetooth entries if discovery is inconsistent.</li>
   <li>The serial monitor at 115200 baud should print <code>Client connected</code>, followed by <code>RX command: F</code>, <code>B</code>, or <code>S</code>.</li>
-  <li>Forward / Back use the RX characteristic without a response, while TX notifications are optional.</li>
+  <li>Forward / Back write to the RX characteristic with a response, so a missing pairing shows up as an error instead of a silent drop. TX notifications are optional.</li>
+  <li>"Pairing failed" or no PIN prompt after resetting the board: remove <code>ArduinoRemote</code> from your phone's Bluetooth settings and connect again.</li>
 </ul>
 
 <h2>5. Repository layout</h2>

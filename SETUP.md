@@ -52,15 +52,29 @@ The reason behind this is that a new or crashed C3 sometimes isn't listening on 
 ```
 === ArduinoRemote (ESP32-C3) ===
 Device name: ArduinoRemote
+Pairing PIN: 482913  (your phone asks for it the first time)   <- yours will be different
 BLE advertising started. Connect to ArduinoRemote
 ```
+Write down the **Pairing PIN**: your board makes its own random one the first time it starts and keeps it.
+(Want a PIN you choose? Set `PAIRING_PIN` near the top of the sketch.)
 
-## 4. Test Bluetooth before wiring buttons
+## 4. Pair and test Bluetooth before wiring buttons
 
 1. On a phone or laptop, open the controller page in **Chrome or Edge** (`docs/controller.html` on your GitHub Pages site).
    iPhone Safari has no Web Bluetooth; on iPhone use the free **nRF Connect** app instead.
 2. Tap **Connect**, pick `ArduinoRemote`.
-3. Tap **Forward**. Serial Monitor should print `[BLE] RX command: F` then `[ACTION] FORWARD`.
+3. Your phone or computer asks for a PIN. Type the **Pairing PIN** from Serial Monitor.
+   Serial Monitor prints `[PAIR] Paired and remembered`, and the page says "Connected".
+4. Tap **Forward**. Serial Monitor should print `[BLE] RX command: F` then `[ACTION] FORWARD`.
+
+Next time you connect from the same device, there's no PIN: it's remembered.
+
+**Why a PIN?** Without one, anyone nearby with a phone could connect and press your buttons or rename the
+remote. With a PIN, the link is encrypted and only devices you paired can send commands.
+
+**Start over** (new phone, forgot the PIN, pairing stuck): hold **Forward + Back** together for 3 seconds.
+The LED flashes fast, the board forgets every paired device, makes a new PIN and restarts.
+Then remove `ArduinoRemote` from your phone's Bluetooth settings too, or it will try the old pairing and fail.
 
 If that works, the radio, firmware and page are all good. Anything that goes wrong after this is wiring.
 
@@ -95,6 +109,9 @@ Don't move the buttons to GPIO 2, 8 or 9. Those pins decide how the chip boots, 
 | Compile error about `BLEDevice.h` or `BLESecurity` | ESP32 core 4.x installed | Boards Manager: install 3.3.10 |
 | Page says "HTTPS required" | Opened the file straight from disk | Use the GitHub Pages link, or run `python -m http.server` in `docs/` and open `localhost:8000/controller.html` |
 | Device not in the picker | Old pairing cached | Forget the device in OS Bluetooth settings, tap RESET, scan again |
+| "Pairing failed" every time | Wrong PIN, or the phone still has an old pairing after you reset the board | Check the PIN in Serial Monitor; remove `ArduinoRemote` from the phone's Bluetooth settings; connect again |
+| No PIN prompt, and commands do nothing | Phone paired with an old PIN before you reset the board | Remove `ArduinoRemote` from the phone's Bluetooth settings, then connect again |
+| Lost the PIN, no USB cable handy | The PIN only shows on Serial Monitor | Hold Forward + Back 3 s to reset, then read the new PIN over USB |
 | Button does nothing | Both legs on the same side of the button | Turn the button 90 degrees so it bridges the gap |
 
 ## 7. arduino-cli (optional, same thing from a terminal)

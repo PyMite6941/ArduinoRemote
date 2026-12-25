@@ -23,6 +23,15 @@
  *   - The docs/controller.html Web Bluetooth page (works on Chrome/Edge over HTTPS)
  *   - nRF Connect (iOS/Android)
  *   - Any BLE central that writes to the RX characteristic
+ *
+ * Pairing (secure, with a PIN):
+ *   - The first time a phone or computer sends a command, it asks for a
+ *     6-digit PIN. The PIN is printed on Serial Monitor at every boot.
+ *   - After that the device is remembered ("bonded"): no PIN next time.
+ *   - Commands and renames only work over a paired, encrypted link, so a
+ *     stranger nearby can't drive or rename your remote.
+ *   - Hold Forward + Back together for 3 seconds to forget every paired
+ *     device and make a new PIN (the LED flashes fast, then it restarts).
  */
 
 #include <Arduino.h>
@@ -33,6 +42,10 @@
 #include <BLECharacteristic.h>
 #include <BLE2902.h>
 #include <BLEAdvertising.h>
+#include <BLESecurity.h>
+#if defined(CONFIG_NIMBLE_ENABLED)
+#include <host/ble_store.h>   // ble_store_clear(): forget paired devices (NimBLE)
+#endif
 
 // ===========================================================================
 // CONFIG
@@ -64,12 +77,25 @@ static const char CMD_STOP     = 'S';
 static const char CMD_RENAME_OK    = 'R'; // rename succeeded
 static const char CMD_RENAME_FAIL  = 'r'; // rename failed
 
+static const char CMD_PING     = '?'; // harmless command the controller sends to start pairing
+
 static const uint32_t DEBOUNCE_MS = 50;
+
+// Pairing PIN. 0 = make a random 6-digit PIN on first boot and keep it in
+// flash (it's printed on Serial Monitor at every boot). Or set your own,
+// e.g. 482913. Don't use 123456: everyone tries that first.
+static const uint32_t PAIRING_PIN = 0;
+static const char* PREF_KEY_PIN = "pin";
+
+// Hold Forward + Back together this long to forget all paired devices.
+static const uint32_t RESET_HOLD_MS = 3000;
 
 // Forward declarations
 static void handleCommand(char cmd);
 static void restartWithNewName();
 static bool isValidDeviceName(const char* name, size_t length);
+static void reportPairing(bool ok, bool bonded);
+static void checkPairingReset(uint32_t now);
 struct Button;
 static void checkButton(Button& b, uint32_t now);
 
@@ -92,6 +118,12 @@ static volatile uint32_t renameRestartAt = 0;
 
 // Device name (loaded from Preferences, mutable)
 static char deviceName[32] = {0};
+
+// Pairing PIN in use (see PAIRING_PIN above)
+static uint32_t pairingPin = 0;
+
+// When both buttons started being held together (0 = not held)
+static uint32_t bothHeldSince = 0;
 
 // Preferences (NVS)
 static Preferences preferences;
@@ -130,32 +162,49 @@ class ServerCallbacks : public BLEServerCallbacks {
 };
 
 // ===========================================================================
-// BLE security / pairing callbacks (accept "Just Works" pairing)
+// BLE security / pairing callbacks (PIN pairing)
+//
+// The board "displays" the PIN (on Serial Monitor) and the phone types it in.
+// In Bluetooth terms: the board is DisplayOnly, pairing is Passkey Entry with
+// MITM protection and Secure Connections, and the result is bonded (saved).
 // ===========================================================================
 class SecurityCallbacks : public BLESecurityCallbacks {
   uint32_t onPassKeyRequest() override {
-    Serial.println("[BLE] Passkey request - using 000000");
-    return 0;
+    return pairingPin;
   }
   void onPassKeyNotify(uint32_t pass_key) override {
-    (void)pass_key;
-    Serial.println("[BLE] Passkey notified");
+    Serial.printf("[PAIR] Enter PIN %06lu on your device\n", (unsigned long)pass_key);
   }
   bool onSecurityRequest() override {
-    Serial.println("[BLE] Security request - accepting pairing");
     return true;
   }
   bool onConfirmPIN(uint32_t pin) override {
     (void)pin;
-    Serial.println("[BLE] Pairing confirm requested (Just Works)");
-    return true;
+    return false;   // we use a typed PIN, never "do these numbers match?"
   }
   bool onAuthorizationRequest(uint16_t connHandle, uint16_t attrHandle, bool isRead) override {
     (void)connHandle; (void)attrHandle; (void)isRead;
-    Serial.println("[BLE] Authorization request - granting");
-    return true;
+    return true;    // encryption + PIN already protect the characteristics
   }
+#if defined(CONFIG_NIMBLE_ENABLED)
+  void onAuthenticationComplete(ble_gap_conn_desc* desc) override {
+    reportPairing(desc->sec_state.encrypted && desc->sec_state.authenticated,
+                  desc->sec_state.bonded);
+  }
+#elif defined(CONFIG_BLUEDROID_ENABLED)
+  void onAuthenticationComplete(esp_ble_auth_cmpl_t desc) override {
+    reportPairing(desc.success, desc.success);
+  }
+#endif
 };
+
+static void reportPairing(bool ok, bool bonded) {
+  if (ok) {
+    Serial.println(bonded ? "[PAIR] Paired and remembered" : "[PAIR] Paired (not remembered)");
+  } else {
+    Serial.println("[PAIR] Pairing failed (wrong PIN or cancelled)");
+  }
+}
 
 // ===========================================================================
 // RX characteristic callbacks (host writes commands to the ESP32)
@@ -182,6 +231,7 @@ static void handleCommand(char cmd) {
     case CMD_FORWARD: Serial.println("[ACTION] FORWARD");  break;
     case CMD_BACK:    Serial.println("[ACTION] BACK");     break;
     case CMD_STOP:    Serial.println("[ACTION] STOP");     break;
+    case CMD_PING:    Serial.println("[BLE] Ping: link is paired"); break;
     default:
       Serial.print("[ACTION] Unknown command: ");
       Serial.println(cmd);
@@ -283,6 +333,61 @@ static bool isValidDeviceName(const char* name, size_t length) {
   return true;
 }
 
+// Use PAIRING_PIN, or the PIN saved in flash, or make and save a new one.
+static uint32_t loadOrCreatePin() {
+  if (PAIRING_PIN >= 1 && PAIRING_PIN <= 999999) return PAIRING_PIN;
+  preferences.begin(PREF_NAMESPACE, false);
+  uint32_t pin = preferences.getUInt(PREF_KEY_PIN, 0);
+  if (pin < 100000 || pin > 999999) {
+    pin = (uint32_t)random(100000, 1000000);   // hardware random number
+    preferences.putUInt(PREF_KEY_PIN, pin);
+  }
+  preferences.end();
+  return pin;
+}
+
+// Forget every paired phone/computer and the saved PIN, then restart.
+static void forgetPairedDevices() {
+  Serial.println("[PAIR] Forgetting all paired devices");
+#if defined(CONFIG_NIMBLE_ENABLED)
+  ble_store_clear();
+#elif defined(CONFIG_BLUEDROID_ENABLED)
+  int count = esp_ble_get_bond_device_num();
+  if (count > 0) {
+    esp_ble_bond_dev_t* list = (esp_ble_bond_dev_t*)malloc(sizeof(esp_ble_bond_dev_t) * count);
+    if (list) {
+      esp_ble_get_bond_device_list(&count, list);
+      for (int i = 0; i < count; i++) esp_ble_remove_bond_device(list[i].bd_addr);
+      free(list);
+    }
+  }
+#endif
+  preferences.begin(PREF_NAMESPACE, false);
+  preferences.remove(PREF_KEY_PIN);   // a new random PIN is made on the next boot
+  preferences.end();
+  blinkLED(5, 60);
+  Serial.println("[PAIR] Done. Restarting; remove the old pairing from your phone's Bluetooth settings");
+  delay(100);
+  ESP.restart();
+}
+
+// Watch for Forward + Back held together for RESET_HOLD_MS.
+static void checkPairingReset(uint32_t now) {
+  const bool both = digitalRead(BUTTON_FORWARD_PIN) == LOW && digitalRead(BUTTON_BACK_PIN) == LOW;
+  if (!both) {
+    bothHeldSince = 0;
+    return;
+  }
+  if (bothHeldSince == 0) {
+    bothHeldSince = now ? now : 1;
+    return;
+  }
+  if (now - bothHeldSince >= RESET_HOLD_MS) {
+    bothHeldSince = 0;
+    forgetPairedDevices();
+  }
+}
+
 // Restart the device so it boots with the new BLE name.
 static void restartWithNewName() {
   Serial.print("[BLE] Restarting with new name: ");
@@ -325,9 +430,15 @@ void setup() {
   BLEDevice::init(deviceName);
   BLEDevice::setMTU(247);
 
-  // Configure security parameters so OS pairing (Just Works) succeeds
-  BLESecurity::setAuthenticationMode(ESP_LE_AUTH_NO_BOND);
-  BLESecurity::setCapability(ESP_IO_CAP_NONE);
+  // --- Pairing: PIN entry, protected against eavesdroppers, remembered ---
+  pairingPin = loadOrCreatePin();
+  BLESecurity* security = new BLESecurity();
+  security->setPassKey(true, pairingPin);         // fixed PIN the phone must type
+  security->setCapability(ESP_IO_CAP_OUT);        // board "shows" the PIN (Serial)
+  security->setAuthenticationMode(true, true, true);  // bond, MITM, Secure Connections
+  BLESecurity::setForceAuthentication(false);     // pair when a command is first sent
+  Serial.printf("Pairing PIN: %06lu  (your phone asks for it the first time)\n",
+                (unsigned long)pairingPin);
 
   BLEDevice::setSecurityCallbacks(new SecurityCallbacks());
   pServer = BLEDevice::createServer();
@@ -336,10 +447,16 @@ void setup() {
   pService = pServer->createService(SERVICE_UUID);
 
   // RX: host writes commands ('F' forward, 'B' back, 'S' stop)
+  // Writes need a paired, encrypted link. NimBLE (ESP32-C3) reads the
+  // *_ENC/*_AUTHEN properties; Bluedroid (classic ESP32) reads the access
+  // permissions. Setting both works on either.
   pRxChar = pService->createCharacteristic(
       CHARACTERISTIC_RX_UUID,
       BLECharacteristic::PROPERTY_WRITE |
-      BLECharacteristic::PROPERTY_WRITE_NR);
+      BLECharacteristic::PROPERTY_WRITE_NR |
+      BLECharacteristic::PROPERTY_WRITE_ENC |
+      BLECharacteristic::PROPERTY_WRITE_AUTHEN);
+  pRxChar->setAccessPermissions(ESP_GATT_PERM_WRITE_ENC_MITM);
   pRxChar->setCallbacks(new RxCallbacks());
 
   // TX: ESP32 notifies host of button presses / echoes / rename status
@@ -355,7 +472,10 @@ void setup() {
   pRenameChar = pService->createCharacteristic(
       CHARACTERISTIC_RENAME_UUID,
       BLECharacteristic::PROPERTY_WRITE |
-      BLECharacteristic::PROPERTY_WRITE_NR);
+      BLECharacteristic::PROPERTY_WRITE_NR |
+      BLECharacteristic::PROPERTY_WRITE_ENC |
+      BLECharacteristic::PROPERTY_WRITE_AUTHEN);
+  pRenameChar->setAccessPermissions(ESP_GATT_PERM_WRITE_ENC_MITM);
   pRenameChar->setCallbacks(new RenameCallbacks());
 
   pService->start();
@@ -406,6 +526,7 @@ void loop() {
 
   // Scan buttons with debounce
   uint32_t now = millis();
+  checkPairingReset(now);
   checkButton(btnForward, now);
   checkButton(btnBack, now);
 

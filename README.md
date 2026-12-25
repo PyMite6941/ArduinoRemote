@@ -39,9 +39,18 @@ Replace `COM3` with your serial port. Or open the `.ino` in the Arduino IDE, pic
 ## BLE protocol
 
 - Service: `7f4f1234-1234-1234-1234-123456789abc`
-- RX (write): `7f4f1235-...` &mdash; host sends `F` (forward), `B` (back), `S` (stop)
+- RX (write, paired link only): `7f4f1235-...` &mdash; host sends `F` (forward), `B` (back), `S` (stop), `?` (ping: harmless, used to start pairing)
 - TX (notify): `7f4f1236-...` &mdash; sends `F`/`B` when a physical button is pressed, echoes each RX command, and reports rename result (`R` ok / `r` failed)
-- RN (write): `7f4f1237-...` &mdash; host writes a new device name string to rename the BLE device. Name is stored in ESP32 Preferences (NVS) and survives reboot. Device soft-reboots after rename.
+- RN (write, paired link only): `7f4f1237-...` &mdash; host writes a new device name string to rename the BLE device. Name is stored in ESP32 Preferences (NVS) and survives reboot. Device soft-reboots after rename.
+
+## Pairing
+
+Pairing uses a 6-digit PIN (Passkey Entry, MITM protection, Secure Connections, bonded).
+
+- The PIN is printed on Serial Monitor at every boot. The board makes a random one on first boot and keeps it, or set your own with `PAIRING_PIN` in the sketch.
+- The first command from a new phone or computer makes it ask for the PIN. After that the device is remembered.
+- RX and RN only accept writes over a paired, encrypted link. TX notifications stay open, so an unpaired device can only see button presses, not send anything.
+- **Reset:** hold Forward + Back for 3 seconds to forget all paired devices and make a new PIN. Remove the old pairing from your phone's Bluetooth settings too.
 
 ## Renaming the device
 
