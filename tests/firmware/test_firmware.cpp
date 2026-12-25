@@ -15,6 +15,7 @@
 #include "fakes/Arduino.h"
 #include "fakes/Preferences.h"
 #include "fakes/BLEDevice.h"
+#include "fakes/host/ble_store.h"
 
 // ---- storage for the fakes ----
 namespace fake {
@@ -28,6 +29,10 @@ int advertising_starts = 0;
 BLEServer* server = nullptr;
 BLEAdvertising advertising;
 std::string device_name;
+long next_random = 482913;
+Security security;
+BLESecurityCallbacks* security_callbacks = nullptr;
+int bond_store_clears = 0;
 void reset() {}
 }
 FakeSerial Serial;
@@ -66,7 +71,7 @@ static void boots_and_advertises_default_name() {
   CHECK(fake::server->services[0]->started);
   CHECK(ch(RX) && ch(TX) && ch(RN));
   CHECK(ch(TX)->props & BLECharacteristic::PROPERTY_NOTIFY);
-  CHECK(ch(TX)->descriptors.size() == 1);  // the CCCD, so phones can subscribe
+  CHECK(ch(TX)->descriptors.empty());  // NimBLE (the C3's stack) adds the CCCD itself
   CHECK(fake::pin_mode[0] == INPUT_PULLUP);
   CHECK(fake::pin_mode[1] == INPUT_PULLUP);
   CHECK(fake::pin_mode[10] == OUTPUT);
@@ -221,6 +226,96 @@ static void rename_reports_flash_write_failure() {
   CHECK(fake::restarts == 0);
 }
 
+// ---- pairing ----
+static void pairing_uses_a_pin_and_remembers_devices() {
+  boot();
+  CHECK(fake::security.static_passkey);
+  CHECK(fake::security.passkey == 482913);
+  CHECK(fake::security.iocap == ESP_IO_CAP_OUT);   // board "shows" the PIN, phone types it
+  CHECK(fake::security.bonding);                   // remembered after the first time
+  CHECK(fake::security.mitm);                      // PIN required, no "Just Works"
+  CHECK(fake::security.sc);                        // modern Secure Connections
+  CHECK(!fake::security.force_auth);               // pair when the first command is sent
+  CHECK(serialHas("Pairing PIN: 482913"));
+}
+
+static void pin_is_saved_and_reused() {
+  boot();
+  CHECK(fake::nvs["arduinoremote/pin"] == "482913");
+  fake::next_random = 111111;                      // a second boot must not make a new PIN
+  boot();
+  CHECK(fake::security.passkey == 482913);
+}
+
+static void bad_saved_pin_is_replaced() {
+  fake::nvs["arduinoremote/pin"] = "42";
+  boot();
+  CHECK(fake::security.passkey == 482913);
+  CHECK(fake::nvs["arduinoremote/pin"] == "482913");
+}
+
+static void commands_and_rename_need_a_paired_link() {
+  boot();
+  for (const std::string& id : {RX, RN}) {
+    BLECharacteristic* c = ch(id);
+    CHECK(c->props & BLECharacteristic::PROPERTY_WRITE_ENC);      // NimBLE
+    CHECK(c->props & BLECharacteristic::PROPERTY_WRITE_AUTHEN);   // NimBLE
+    CHECK(c->permissions == ESP_GATT_PERM_WRITE_ENC_MITM);        // Bluedroid
+  }
+}
+
+static void ping_is_quiet_and_echoed() {
+  boot();
+  fake::server->phoneConnects();
+  ch(RX)->phoneWrites("?");
+  CHECK(serialHas("Ping: link is paired"));
+  CHECK(!serialHas("Unknown command"));
+  CHECK(sent() == std::vector<std::string>{"?"});
+}
+
+static void pairing_result_is_logged() {
+  boot();
+  ble_gap_conn_desc ok{}; ok.sec_state.encrypted = 1; ok.sec_state.authenticated = 1; ok.sec_state.bonded = 1;
+  fake::security_callbacks->onAuthenticationComplete(&ok);
+  CHECK(serialHas("Paired and remembered"));
+  ble_gap_conn_desc bad{};
+  fake::security_callbacks->onAuthenticationComplete(&bad);
+  CHECK(serialHas("Pairing failed"));
+}
+
+static void holding_both_buttons_forgets_paired_devices() {
+  boot();
+  fake::pin_level[0] = LOW;
+  fake::pin_level[1] = LOW;
+  runLoop(250);                                    // 2.5 s: not yet
+  CHECK(fake::bond_store_clears == 0);
+  CHECK(fake::restarts == 0);
+  runLoop(60);                                     // past 3 s
+  CHECK(fake::bond_store_clears == 1);
+  CHECK(fake::nvs.count("arduinoremote/pin") == 0);  // new PIN on next boot
+  CHECK(fake::restarts == 1);
+}
+
+static void letting_go_early_cancels_the_reset() {
+  boot();
+  fake::pin_level[0] = LOW;
+  fake::pin_level[1] = LOW;
+  runLoop(200);                                    // 2 s
+  fake::pin_level[1] = HIGH;                       // let go of Back
+  runLoop(10);
+  fake::pin_level[1] = LOW;                        // press again: timer starts over
+  runLoop(200);
+  CHECK(fake::bond_store_clears == 0);
+  CHECK(fake::restarts == 0);
+}
+
+static void one_button_held_never_resets() {
+  boot();
+  fake::pin_level[0] = LOW;
+  runLoop(500);                                    // 5 s on Forward alone
+  CHECK(fake::bond_store_clears == 0);
+}
+
 // ---- runner ----
 struct Test { const char* name; void (*fn)(); };
 static const Test TESTS[] = {
@@ -239,6 +334,15 @@ static const Test TESTS[] = {
     {"rename accepts 31 characters", rename_accepts_31_characters},
     {"rename rejects bad names", rename_rejects_bad_names},
     {"rename reports a flash write failure", rename_reports_flash_write_failure},
+    {"pairing uses a PIN and remembers devices", pairing_uses_a_pin_and_remembers_devices},
+    {"PIN is saved and reused after reboot", pin_is_saved_and_reused},
+    {"bad saved PIN is replaced", bad_saved_pin_is_replaced},
+    {"commands and rename need a paired link", commands_and_rename_need_a_paired_link},
+    {"ping is quiet and echoed", ping_is_quiet_and_echoed},
+    {"pairing result is logged", pairing_result_is_logged},
+    {"holding both buttons 3 s forgets paired devices", holding_both_buttons_forgets_paired_devices},
+    {"letting go early cancels the reset", letting_go_early_cancels_the_reset},
+    {"one button held never resets", one_button_held_never_resets},
 };
 
 int main() {

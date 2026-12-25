@@ -17,15 +17,25 @@ const TX = '7f4f1236-1234-1234-1234-123456789abc';
 const RN = '7f4f1237-1234-1234-1234-123456789abc';
 
 // A pretend ESP32 running ArduinoRemote.
-function makeFakeRemote({ name = 'ArduinoRemote', echo = true } = {}) {
-  const remote = { written: [], renamed: [], notifyListener: null, device: null };
+// pinOk: whether the person types the right PIN when the phone asks.
+// Like the real firmware, every write needs a paired link: the first write
+// triggers pairing, and a wrong PIN makes the write fail.
+function makeFakeRemote({ name = 'ArduinoRemote', echo = true, pinOk = true } = {}) {
+  const remote = { written: [], renamed: [], pinPrompts: 0, paired: false, notifyListener: null, device: null };
+  const needPairing = () => {
+    if (remote.paired) return;
+    remote.pinPrompts++;
+    if (!pinOk) throw new Error('Authentication failed');
+    remote.paired = true;
+  };
   const sendToPage = (char) => {
     const value = new DataView(new Uint8Array([char.charCodeAt(0)]).buffer);
     remote.notifyListener?.({ target: { value } });
   };
   const chars = {
     [RX]: {
-      async writeValueWithoutResponse(data) {
+      async writeValueWithResponse(data) {
+        needPairing();
         const ch = String.fromCharCode(data[0]);
         remote.written.push(ch);
         if (echo) sendToPage(ch);   // firmware echoes every command
@@ -36,7 +46,7 @@ function makeFakeRemote({ name = 'ArduinoRemote', echo = true } = {}) {
       async startNotifications() {},
     },
     [RN]: {
-      async writeValue(data) { remote.renamed.push(new TextDecoder().decode(data)); },
+      async writeValue(data) { needPairing(); remote.renamed.push(new TextDecoder().decode(data)); },
     },
   };
   const listeners = {};
@@ -52,6 +62,7 @@ function makeFakeRemote({ name = 'ArduinoRemote', echo = true } = {}) {
   };
   remote.pressBoardButton = sendToPage;            // a physical button on the board
   remote.reboot = () => server.disconnect();       // board restarts (e.g. after rename)
+  remote.commands = () => remote.written.filter((c) => c !== '?');  // without the pairing ping
   return remote;
 }
 
@@ -96,7 +107,7 @@ test('Forward and Back write F and B to the board', async () => {
   await page.click('connect');
   await page.click('btnForward');
   await page.click('btnBack');
-  assert.deepEqual(remote.written, ['F', 'B']);
+  assert.deepEqual(remote.commands(), ['F', 'B']);
 });
 
 test("the board's echo is not mistaken for a board button press", async () => {
@@ -124,7 +135,7 @@ test('arrow keys send commands', async () => {
   const key = (k) => page.doc.dispatchEvent(new page.dom.window.KeyboardEvent('keydown', { key: k, bubbles: true }));
   key('ArrowRight'); key('PageUp');
   await page.tick();
-  assert.deepEqual(remote.written, ['F', 'B']);
+  assert.deepEqual(remote.commands(), ['F', 'B']);
 });
 
 test('rename sends the new name, and a reboot asks you to reconnect', async () => {
@@ -159,4 +170,34 @@ test('a rejected rename from the board is shown', async () => {
   await page.click('connect');
   remote.pressBoardButton('r');
   assert.match(page.$('status').textContent, /Rename rejected/);
+});
+
+test('connecting pairs first: one PIN prompt, then commands go through', async () => {
+  const remote = makeFakeRemote();
+  const page = await openPage(remote);
+  await page.click('connect');
+  assert.equal(remote.pinPrompts, 1);
+  assert.deepEqual(remote.written, ['?']);       // the pairing ping
+  await page.click('btnForward');
+  assert.equal(remote.pinPrompts, 1);           // no second prompt
+  assert.deepEqual(remote.commands(), ['F']);
+});
+
+test('a wrong PIN keeps the controls locked and says why', async () => {
+  const remote = makeFakeRemote({ pinOk: false });
+  const page = await openPage(remote);
+  await page.click('connect');
+  assert.equal(page.$('btnForward').disabled, true);
+  assert.equal(page.$('btnRename').disabled, true);
+  assert.match(page.$('status').textContent, /Pairing failed or cancelled/);
+  assert.deepEqual(remote.written, []);
+});
+
+test('an already paired device connects with no PIN prompt', async () => {
+  const remote = makeFakeRemote();
+  remote.paired = true;                         // remembered from last time
+  const page = await openPage(remote);
+  await page.click('connect');
+  assert.equal(remote.pinPrompts, 0);
+  assert.equal(page.$('btnForward').disabled, false);
 });

@@ -123,6 +123,12 @@
   <p class="hint">Tap &ldquo;Connect&rdquo; and choose <code>ArduinoRemote</code>.<br>
   Press Forward / Back to send commands over BLE.<br>
   Presses of the board's physical buttons appear in the log.</p>
+
+  <p class="hint"><strong>First time?</strong> Your device asks for a 6-digit PIN.
+  It's printed on the board's Serial Monitor (115200 baud) at every boot.
+  After that, this device is remembered.<br>
+  <strong>Start over:</strong> hold Forward + Back on the board for 3 seconds, then remove
+  the old pairing in your Bluetooth settings.</p>
 </div>
 
 <script>
@@ -147,8 +153,10 @@ const btnRename = document.getElementById('btnRename');
 const deviceNameEl = document.getElementById('deviceName');
 const logEl = document.getElementById('log');
 const CMD_NAMES = { F: 'FORWARD', B: 'BACK', S: 'STOP' };
+const CMD_PING = '?';   // harmless command that starts pairing
 let pendingEchoes = 0;   // commands we sent whose echo has not come back yet
 let renaming = false;
+let pairingFailed = false;  // keep the "pairing failed" message after the link drops
 
 function log(text, isHardware) {
   const line = document.createElement('div');
@@ -176,6 +184,15 @@ function enableControls(en) {
   connectBtn.textContent = en ? 'Connected - disconnect' : 'Connect to ArduinoRemote';
 }
 
+// Writes that need an answer. Writes "without response" to a PIN-protected
+// characteristic are silently dropped before pairing, so we always ask for
+// a response: that is also what makes the phone show the PIN prompt.
+function writeWithResponse(characteristic, data) {
+  return characteristic.writeValueWithResponse
+    ? characteristic.writeValueWithResponse(data)
+    : characteristic.writeValue(data);
+}
+
 function clearConnection() {
   connected = false;
   gattServer = null;
@@ -191,6 +208,7 @@ async function connect() {
       if (!navigator.bluetooth) {
         throw new Error('Web Bluetooth is unavailable in this browser');
       }
+      pairingFailed = false;
       bluetoothDevice = await navigator.bluetooth.requestDevice({
         filters: [{ services: [SERVICE_UUID] }],
         optionalServices: [SERVICE_UUID]
@@ -214,6 +232,21 @@ async function connect() {
       } catch (rnError) {
         console.warn('Rename characteristic unavailable:', rnError);
         rnChar = null;
+      }
+
+      // Pairing: send a harmless '?' that needs a paired link. The first time,
+      // the browser/OS asks for the PIN; after that it goes straight through.
+      setStatus('Pairing... if asked, enter the 6-digit PIN from Serial Monitor', 'connected');
+      try {
+        await writeWithResponse(rxChar, new Uint8Array([CMD_PING.charCodeAt(0)]));
+      } catch (pairError) {
+        console.warn('Pairing failed:', pairError);
+        pairingFailed = true;
+        setStatus('Pairing failed or cancelled. Check the PIN and tap Connect again.', 'disconnected');
+        log('Pairing failed');
+        if (gattServer && gattServer.connected) gattServer.disconnect();
+        clearConnection();
+        return;
       }
       connected = true;
       setStatus(
@@ -242,7 +275,9 @@ async function connect() {
 
 function onDisconnected() {
   clearConnection();
-  if (renaming) {
+  if (pairingFailed) {
+    // keep the pairing message
+  } else if (renaming) {
     renaming = false;
     setStatus('Device restarting. Reconnect to "' + renameInput.value.trim() + '"', 'connected');
   } else {
@@ -256,10 +291,7 @@ function send(cmdChar) {
   const data = new Uint8Array([cmdChar.charCodeAt(0)]);
   if (txChar) pendingEchoes++;
   log('Sent ' + CMD_NAMES[cmdChar]);
-  const write = rxChar.writeValueWithoutResponse
-    ? rxChar.writeValueWithoutResponse(data)
-    : rxChar.writeValue(data);
-  write.catch(err => {
+  writeWithResponse(rxChar, data).catch(err => {
     console.error('write failed', err);
     setStatus('Command failed: ' + err.message, 'disconnected');
   });
