@@ -33,6 +33,7 @@ class String {
     buf[k] = '\0';
   }
   bool operator==(const char* o) const { return s_ == o; }
+  String substring(size_t from, size_t to) const { return String(s_.substr(from, to - from)); }
   std::string s_;
 };
 

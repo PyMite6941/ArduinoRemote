@@ -52,31 +52,35 @@ The reason behind this is that a new or crashed C3 sometimes isn't listening on 
 ```
 === ArduinoRemote (ESP32-C3) ===
 Device name: ArduinoRemote
-Pairing PIN: 482913  (your phone asks for it the first time)   <- yours will be different
 BLE advertising started. Connect to ArduinoRemote
+On your laptop: Bluetooth settings > Add device > pick it. No PIN needed.
 ```
-Write down the **Pairing PIN**: your board makes its own random one the first time it starts and keeps it.
-(Want a PIN you choose? Set `PAIRING_PIN` near the top of the sketch.)
 
-## 4. Pair and test Bluetooth before wiring buttons
+## 4. Pair it with your laptop (no PIN)
 
-1. On a phone or laptop, open the controller page in **Chrome or Edge** (`docs/controller.html` on your GitHub Pages site).
-   iPhone Safari has no Web Bluetooth; on iPhone use the free **nRF Connect** app instead.
-2. Tap **Connect**, pick `ArduinoRemote`.
-3. Your phone or computer asks for a PIN. Type the **Pairing PIN** from Serial Monitor.
-   Serial Monitor prints `[PAIR] Paired and remembered`, and the page says "Connected".
-4. Tap **Forward**. Serial Monitor should print `[BLE] RX command: F` then `[ACTION] FORWARD`.
+The board shows up as a Bluetooth keyboard, so pairing works like any wireless keyboard or clicker.
 
-Next time you connect from the same device, there's no PIN: it's remembered.
+1. **Windows:** Settings > Bluetooth & devices > **Add device** > Bluetooth > pick `ArduinoRemote`.
+   **Mac:** System Settings > Bluetooth > find `ArduinoRemote` > **Connect**.
+   **Chromebook / Linux:** Bluetooth settings > pick `ArduinoRemote`.
+2. That's it. No PIN, no app. Serial Monitor prints `[PAIR] Paired and remembered`.
+3. Open a text box (Notepad, Notes) and touch a jumper from GPIO 0 to GND: the cursor moves right.
+   GPIO 1 to GND moves it left.
 
-**Why a PIN?** Without one, anyone nearby with a phone could connect and press your buttons or rename the
-remote. With a PIN, the link is encrypted and only devices you paired can send commands.
+The laptop remembers the remote and reconnects by itself whenever the board is on.
 
-**Start over** (new phone, forgot the PIN, pairing stuck): hold **Forward + Back** together for 3 seconds.
-The LED flashes fast, the board forgets every paired device, makes a new PIN and restarts.
-Then remove `ArduinoRemote` from your phone's Bluetooth settings too, or it will try the old pairing and fail.
+**Forward / Back keys:** Right Arrow and Left Arrow by default, which work in slides, photo viewers and
+video players. For Google Slides or PowerPoint clicker style, set `KEY_FORWARD = 0x4E` (Page Down) and
+`KEY_BACK = 0x4B` (Page Up) near the top of the sketch.
 
-If that works, the radio, firmware and page are all good. Anything that goes wrong after this is wiring.
+**Start over** (pair a different laptop, or pairing got stuck): hold **Forward + Back** together for 3 seconds.
+The LED flashes fast, the board forgets every paired device and restarts.
+Then remove `ArduinoRemote` from the laptop's Bluetooth settings too, or it will try the old pairing and fail.
+
+**Optional, the controller page:** `docs/controller.html` in Chrome or Edge still works for testing and renaming.
+Tap **Connect**, pick `ArduinoRemote`, tap **Forward**: Serial Monitor prints `[ACTION] FORWARD`.
+
+If that works, the radio and firmware are good. Anything that goes wrong after this is wiring.
 
 ## 5. Wire it
 
@@ -109,9 +113,9 @@ Don't move the buttons to GPIO 2, 8 or 9. Those pins decide how the chip boots, 
 | Compile error about `BLEDevice.h` or `BLESecurity` | ESP32 core 4.x installed | Boards Manager: install 3.3.10 |
 | Page says "HTTPS required" | Opened the file straight from disk | Use the GitHub Pages link, or run `python -m http.server` in `docs/` and open `localhost:8000/controller.html` |
 | Device not in the picker | Old pairing cached | Forget the device in OS Bluetooth settings, tap RESET, scan again |
-| "Pairing failed" every time | Wrong PIN, or the phone still has an old pairing after you reset the board | Check the PIN in Serial Monitor; remove `ArduinoRemote` from the phone's Bluetooth settings; connect again |
-| No PIN prompt, and commands do nothing | Phone paired with an old PIN before you reset the board | Remove `ArduinoRemote` from the phone's Bluetooth settings, then connect again |
-| Lost the PIN, no USB cable handy | The PIN only shows on Serial Monitor | Hold Forward + Back 3 s to reset, then read the new PIN over USB |
+| Laptop says "Paired" but keys do nothing | Laptop kept an old pairing after you reset the board | Remove `ArduinoRemote` in the laptop's Bluetooth settings, hold Forward + Back 3 s on the board, pair again |
+| `ArduinoRemote` not in the laptop's list | Board already connected to another laptop or phone | Turn Bluetooth off on the other device, or hold Forward + Back 3 s to start over |
+| Keys repeat or stick | Very weak signal | Move closer; keep the board away from metal and the battery wires |
 | Button does nothing | Both legs on the same side of the button | Turn the button 90 degrees so it bridges the gap |
 
 ## 7. arduino-cli (optional, same thing from a terminal)

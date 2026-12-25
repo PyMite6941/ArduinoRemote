@@ -21,6 +21,7 @@ class BLECharacteristic;
 class BLEUUID {
  public:
   BLEUUID(const String& s) : s_(s.s_) {}
+  explicit BLEUUID(uint16_t short_uuid) { char b[8]; snprintf(b, sizeof(b), "0x%04X", short_uuid); s_ = b; }
   std::string s_;
 };
 
@@ -130,9 +131,12 @@ class BLEAdvertisementData {
  public:
   void setFlags(uint8_t f) { flags = f; }
   void setName(const char* n) { name = n; }
+  void setShortName(const String& n) { short_name = n.s_; }
+  void setAppearance(uint16_t a) { appearance = a; }
   void setCompleteServices(const BLEUUID& u) { service = u.s_; }
   uint8_t flags = 0;
-  std::string name, service;
+  uint16_t appearance = 0;
+  std::string name, short_name, service;
 };
 
 class BLEAdvertising {
