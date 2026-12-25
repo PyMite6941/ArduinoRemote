@@ -10,7 +10,8 @@ ESP32-C3 SuperMini Bluetooth Low Energy remote control. Two buttons &mdash; **Fo
 | `docs/index.html` | GitHub Pages site &mdash; wiring diagram, flash steps, BLE protocol table. |
 | `docs/controller.html` | Web Bluetooth controller with Forward / Back buttons (works on GitHub Pages over HTTPS). |
 | `hardware/` | KiCad 8 schematic (wiring), symbol library, parts list. |
-| `.github/workflows/` | CI: firmware compile check + GitHub Pages deploy of `docs/` on every push to `master`. |
+| `tests/` | Tests you can run with no board: the real firmware against fake hardware, and the controller page against a fake Bluetooth remote. See [`tests/README.md`](tests/README.md). |
+| `.github/workflows/` | CI: firmware compile check, the no-board tests, and GitHub Pages deploy of `docs/` on every push to `master`. |
 
 ## Hardware
 
