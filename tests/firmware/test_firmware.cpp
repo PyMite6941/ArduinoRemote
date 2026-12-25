@@ -16,6 +16,7 @@
 #include "fakes/Preferences.h"
 #include "fakes/BLEDevice.h"
 #include "fakes/host/ble_store.h"
+#include "fakes/BLEHIDDevice.h"
 
 // ---- storage for the fakes ----
 namespace fake {
@@ -33,6 +34,7 @@ long next_random = 482913;
 Security security;
 BLESecurityCallbacks* security_callbacks = nullptr;
 int bond_store_clears = 0;
+BLEHIDDevice* hid_device = nullptr;
 void reset() {}
 }
 FakeSerial Serial;
@@ -65,8 +67,7 @@ static void boots_and_advertises_default_name() {
   boot();
   CHECK(fake::device_name == "ArduinoRemote");
   CHECK(fake::advertising.adv.name == "ArduinoRemote");
-  CHECK(fake::advertising.scan.name == "ArduinoRemote");
-  CHECK(fake::advertising.adv.service == "7f4f1234-1234-1234-1234-123456789abc");
+  CHECK(fake::advertising.scan.service == "7f4f1234-1234-1234-1234-123456789abc");
   CHECK(fake::advertising_starts == 1);
   CHECK(fake::server->services[0]->started);
   CHECK(ch(RX) && ch(TX) && ch(RN));
@@ -226,56 +227,72 @@ static void rename_reports_flash_write_failure() {
   CHECK(fake::restarts == 0);
 }
 
-// ---- pairing ----
-static void pairing_uses_a_pin_and_remembers_devices() {
+// ---- laptop pairing (keyboard mode) ----
+static std::vector<std::string>& keys() { return fake::hid_device->input->notified; }
+static std::string keyReport(uint8_t key) { std::string r(8, '\0'); r[2] = (char)key; return r; }
+
+static void pairs_with_no_pin() {
   boot();
-  CHECK(fake::security.static_passkey);
-  CHECK(fake::security.passkey == 482913);
-  CHECK(fake::security.iocap == ESP_IO_CAP_OUT);   // board "shows" the PIN, phone types it
-  CHECK(fake::security.bonding);                   // remembered after the first time
-  CHECK(fake::security.mitm);                      // PIN required, no "Just Works"
-  CHECK(fake::security.sc);                        // modern Secure Connections
-  CHECK(!fake::security.force_auth);               // pair when the first command is sent
-  CHECK(serialHas("Pairing PIN: 482913"));
+  CHECK(fake::security.iocap == ESP_IO_CAP_NONE);   // no screen or keypad
+  CHECK(fake::security.bonding);                    // laptop remembers it
+  CHECK(!fake::security.mitm);                      // no PIN ("Just Works")
+  CHECK(fake::security.sc);                         // still encrypted
+  CHECK(!serialHas("PIN:"));
+  CHECK(serialHas("No PIN needed"));
 }
 
-static void pin_is_saved_and_reused() {
+static void shows_up_as_a_keyboard() {
   boot();
-  CHECK(fake::nvs["arduinoremote/pin"] == "482913");
-  fake::next_random = 111111;                      // a second boot must not make a new PIN
-  boot();
-  CHECK(fake::security.passkey == 482913);
+  CHECK(fake::hid_device && fake::hid_device->started);
+  CHECK(fake::hid_device->report_id == 1);
+  CHECK(fake::hid_device->report_map.size() > 20);
+  CHECK(fake::hid_device->report_map[3] == 0x06);   // Usage (Keyboard)
+  CHECK(fake::advertising.adv.appearance == HID_KEYBOARD);
+  CHECK(fake::advertising.adv.service == "0x1812");  // HID service, so laptops list it
+  CHECK(fake::advertising.adv.name == "ArduinoRemote");
+  CHECK(fake::advertising.scan.service == "7f4f1234-1234-1234-1234-123456789abc");  // controller page
 }
 
-static void bad_saved_pin_is_replaced() {
-  fake::nvs["arduinoremote/pin"] = "42";
+static void long_name_is_shortened_in_advertising() {
+  fake::nvs["arduinoremote/name"] = "Matt's Presentation Clicker";  // 27 letters
   boot();
-  CHECK(fake::security.passkey == 482913);
-  CHECK(fake::nvs["arduinoremote/pin"] == "482913");
+  CHECK(fake::device_name == "Matt's Presentation Clicker");     // full name kept
+  CHECK(fake::advertising.adv.name.empty());
+  CHECK(fake::advertising.adv.short_name == "Matt's Presentatio");  // first 18 letters
 }
 
-static void commands_and_rename_need_a_paired_link() {
+static void buttons_type_arrow_keys() {
   boot();
-  for (const std::string& id : {RX, RN}) {
-    BLECharacteristic* c = ch(id);
-    CHECK(c->props & BLECharacteristic::PROPERTY_WRITE_ENC);      // NimBLE
-    CHECK(c->props & BLECharacteristic::PROPERTY_WRITE_AUTHEN);   // NimBLE
-    CHECK(c->permissions == ESP_GATT_PERM_WRITE_ENC_MITM);        // Bluedroid
-  }
+  fake::server->phoneConnects();                     // the laptop
+  fake::pin_level[0] = LOW;  runLoop(10);  fake::pin_level[0] = HIGH; runLoop(10);
+  fake::pin_level[1] = LOW;  runLoop(10);
+  const std::string up(8, '\0');
+  CHECK(keys() == (std::vector<std::string>{keyReport(0x4F), up, keyReport(0x50), up}));  // press, release
 }
 
-static void ping_is_quiet_and_echoed() {
+static void no_keys_when_nothing_is_connected() {
   boot();
-  fake::server->phoneConnects();
-  ch(RX)->phoneWrites("?");
-  CHECK(serialHas("Ping: link is paired"));
-  CHECK(!serialHas("Unknown command"));
-  CHECK(sent() == std::vector<std::string>{"?"});
+  fake::pin_level[0] = LOW;  runLoop(10);
+  CHECK(keys().empty());
+}
+
+static void laptop_and_page_can_both_connect() {
+  boot();
+  fake::server->phoneConnects();                     // laptop
+  int starts = fake::advertising_starts;
+  fake::server->phoneConnects();                     // controller page
+  CHECK(fake::advertising_starts == starts + 1);     // still advertising for the next one
+  fake::server->phoneDisconnects();                  // page closes
+  CHECK(fake::pin_out[10] == HIGH);                  // laptop still connected
+  fake::pin_level[0] = LOW;  runLoop(10);
+  CHECK(keys().size() == 2);                         // keys still reach the laptop
+  fake::server->phoneDisconnects();
+  CHECK(fake::pin_out[10] == LOW);
 }
 
 static void pairing_result_is_logged() {
   boot();
-  ble_gap_conn_desc ok{}; ok.sec_state.encrypted = 1; ok.sec_state.authenticated = 1; ok.sec_state.bonded = 1;
+  ble_gap_conn_desc ok{}; ok.sec_state.encrypted = 1; ok.sec_state.bonded = 1;
   fake::security_callbacks->onAuthenticationComplete(&ok);
   CHECK(serialHas("Paired and remembered"));
   ble_gap_conn_desc bad{};
@@ -292,7 +309,6 @@ static void holding_both_buttons_forgets_paired_devices() {
   CHECK(fake::restarts == 0);
   runLoop(60);                                     // past 3 s
   CHECK(fake::bond_store_clears == 1);
-  CHECK(fake::nvs.count("arduinoremote/pin") == 0);  // new PIN on next boot
   CHECK(fake::restarts == 1);
 }
 
@@ -334,11 +350,12 @@ static const Test TESTS[] = {
     {"rename accepts 31 characters", rename_accepts_31_characters},
     {"rename rejects bad names", rename_rejects_bad_names},
     {"rename reports a flash write failure", rename_reports_flash_write_failure},
-    {"pairing uses a PIN and remembers devices", pairing_uses_a_pin_and_remembers_devices},
-    {"PIN is saved and reused after reboot", pin_is_saved_and_reused},
-    {"bad saved PIN is replaced", bad_saved_pin_is_replaced},
-    {"commands and rename need a paired link", commands_and_rename_need_a_paired_link},
-    {"ping is quiet and echoed", ping_is_quiet_and_echoed},
+    {"pairs with no PIN", pairs_with_no_pin},
+    {"shows up as a keyboard", shows_up_as_a_keyboard},
+    {"long name is shortened in advertising", long_name_is_shortened_in_advertising},
+    {"buttons type Right/Left Arrow", buttons_type_arrow_keys},
+    {"no keys when nothing is connected", no_keys_when_nothing_is_connected},
+    {"laptop and page can both connect", laptop_and_page_can_both_connect},
     {"pairing result is logged", pairing_result_is_logged},
     {"holding both buttons 3 s forgets paired devices", holding_both_buttons_forgets_paired_devices},
     {"letting go early cancels the reset", letting_go_early_cancels_the_reset},
