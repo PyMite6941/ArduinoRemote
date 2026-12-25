@@ -1,0 +1,7 @@
+{
+  "name": "arduinoremote-controller-tests",
+  "private": true,
+  "description": "Tests docs/controller.html with a pretend Bluetooth remote. No board needed.",
+  "scripts": { "test": "node --test" },
+  "devDependencies": { "jsdom": "^25.0.1" }
+}
