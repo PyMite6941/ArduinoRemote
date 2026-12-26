@@ -1,6 +1,6 @@
 # ArduinoRemote
 
-ESP32-C3 SuperMini Bluetooth Low Energy remote control. Two buttons &mdash; **Forward** and **Back** &mdash; send single-character commands over BLE to a phone, tablet, or computer. The board also accepts commands written to it over BLE.
+ESP32-C3 SuperMini Bluetooth Low Energy remote control. Two buttons &mdash; **Forward** and **Back** &mdash; work as a Bluetooth keyboard on any laptop (Right / Left Arrow, no PIN), and also send single-character commands over BLE to a phone, tablet, or computer. The board also accepts commands written to it over BLE.
 
 ## What's in this repo
 
@@ -42,6 +42,15 @@ Replace `COM3` with your serial port. Or open the `.ino` in the Arduino IDE, pic
 - RX (write): `7f4f1235-...` &mdash; host sends `F` (forward), `B` (back), `S` (stop)
 - TX (notify): `7f4f1236-...` &mdash; sends `F`/`B` when a physical button is pressed, echoes each RX command, and reports rename result (`R` ok / `r` failed)
 - RN (write): `7f4f1237-...` &mdash; host writes a new device name string to rename the BLE device. Name is stored in ESP32 Preferences (NVS) and survives reboot. Device soft-reboots after rename.
+
+## Pairing with a laptop
+
+The remote is also a Bluetooth keyboard (HID over GATT), so a laptop pairs with it from its normal Bluetooth settings, with no PIN and no app ("Just Works", encrypted, bonded).
+
+- Forward types Right Arrow, Back types Left Arrow. Change `KEY_FORWARD` / `KEY_BACK` in the sketch (Page Down `0x4E` / Page Up `0x4B` for slide clickers).
+- The laptop remembers it and reconnects on its own.
+- The custom service above still works at the same time, so the controller page can connect while the laptop is paired.
+- **Reset:** hold Forward + Back for 3 seconds to forget all paired devices. Remove the old pairing from the laptop's Bluetooth settings too.
 
 ## Renaming the device
 

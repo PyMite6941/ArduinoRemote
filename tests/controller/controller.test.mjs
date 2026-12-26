@@ -17,15 +17,18 @@ const TX = '7f4f1236-1234-1234-1234-123456789abc';
 const RN = '7f4f1237-1234-1234-1234-123456789abc';
 
 // A pretend ESP32 running ArduinoRemote.
-function makeFakeRemote({ name = 'ArduinoRemote', echo = true } = {}) {
+// failWrites: pretend the board stops answering (out of range, switched off).
+function makeFakeRemote({ name = 'ArduinoRemote', echo = true, failWrites = false } = {}) {
   const remote = { written: [], renamed: [], notifyListener: null, device: null };
+  const needLink = () => { if (failWrites) throw new Error('GATT operation failed'); };
   const sendToPage = (char) => {
     const value = new DataView(new Uint8Array([char.charCodeAt(0)]).buffer);
     remote.notifyListener?.({ target: { value } });
   };
   const chars = {
     [RX]: {
-      async writeValueWithoutResponse(data) {
+      async writeValueWithResponse(data) {
+        needLink();
         const ch = String.fromCharCode(data[0]);
         remote.written.push(ch);
         if (echo) sendToPage(ch);   // firmware echoes every command
@@ -36,7 +39,7 @@ function makeFakeRemote({ name = 'ArduinoRemote', echo = true } = {}) {
       async startNotifications() {},
     },
     [RN]: {
-      async writeValue(data) { remote.renamed.push(new TextDecoder().decode(data)); },
+      async writeValue(data) { needLink(); remote.renamed.push(new TextDecoder().decode(data)); },
     },
   };
   const listeners = {};
@@ -159,4 +162,20 @@ test('a rejected rename from the board is shown', async () => {
   await page.click('connect');
   remote.pressBoardButton('r');
   assert.match(page.$('status').textContent, /Rename rejected/);
+});
+
+test('connecting sends nothing until you press a button (no PIN step)', async () => {
+  const remote = makeFakeRemote();
+  const page = await openPage(remote);
+  await page.click('connect');
+  assert.deepEqual(remote.written, []);
+  assert.equal(page.$('btnForward').disabled, false);
+});
+
+test('a command the board does not confirm shows an error', async () => {
+  const remote = makeFakeRemote({ failWrites: true });
+  const page = await openPage(remote);
+  await page.click('connect');
+  await page.click('btnForward');
+  assert.match(page.$('status').textContent, /Command failed/);
 });

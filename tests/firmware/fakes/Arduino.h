@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <cstdio>
+#include <cstdarg>
 
 #define HIGH 1
 #define LOW 0
@@ -31,6 +33,7 @@ class String {
     buf[k] = '\0';
   }
   bool operator==(const char* o) const { return s_ == o; }
+  String substring(size_t from, size_t to) const { return String(s_.substr(from, to - from)); }
   std::string s_;
 };
 
@@ -44,6 +47,11 @@ extern std::string serial_out;          // everything printed to Serial
 extern int restarts;                    // how many times ESP.restart() ran
 void reset();
 }
+
+namespace fake { extern long next_random; }
+// The real random() uses the ESP32's hardware random number generator.
+// Here the test chooses the number, so results are repeatable.
+inline long random(long lo, long hi) { long v = fake::next_random; return v < lo || v >= hi ? lo : v; }
 
 inline uint32_t millis() { return fake::now_ms; }
 inline void delay(uint32_t ms) { fake::now_ms += ms; }
@@ -60,6 +68,11 @@ class FakeSerial {
   void print(int v) { fake::serial_out += std::to_string(v); }
   void println() { fake::serial_out += "\n"; }
   template <typename T> void println(T v) { print(v); println(); }
+  void printf(const char* fmt, ...) {
+    char buf[256];
+    va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+    fake::serial_out += buf;
+  }
 };
 extern FakeSerial Serial;
 
