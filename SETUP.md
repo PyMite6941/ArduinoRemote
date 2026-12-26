@@ -64,14 +64,24 @@ The board shows up as a Bluetooth keyboard, so pairing works like any wireless k
    **Mac:** System Settings > Bluetooth > find `ArduinoRemote` > **Connect**.
    **Chromebook / Linux:** Bluetooth settings > pick `ArduinoRemote`.
 2. That's it. No PIN, no app. Serial Monitor prints `[PAIR] Paired and remembered`.
-3. Open a text box (Notepad, Notes) and touch a jumper from GPIO 0 to GND: the cursor moves right.
-   GPIO 1 to GND moves it left.
+3. Open any presentation and start the slideshow. Touch a jumper from GPIO 0 to GND: next slide.
+   GPIO 1 to GND: previous slide.
 
 The laptop remembers the remote and reconnects by itself whenever the board is on.
 
-**Forward / Back keys:** Right Arrow and Left Arrow by default, which work in slides, photo viewers and
-video players. For Google Slides or PowerPoint clicker style, set `KEY_FORWARD = 0x4E` (Page Down) and
-`KEY_BACK = 0x4B` (Page Up) near the top of the sketch.
+**Presentations:** Forward sends **Page Down** and Back sends **Page Up**, the same keys store-bought clickers send.
+
+| App | Start the slideshow | Then |
+|---|---|---|
+| PowerPoint (Windows) | **F5**, or Slide Show > From Beginning | Forward / Back flip slides |
+| PowerPoint (Mac) | **Cmd + Shift + Enter** | same |
+| Google Slides | **Ctrl + Enter** (Mac: Cmd + Enter), or the Slideshow button | same |
+| Keynote | **Option + Cmd + P**, or Play | same |
+| Canva | **Present** button | same |
+| PDF slides | Open full screen | next / previous page |
+
+Click once inside the slideshow window first, so it has the keyboard. In Google Slides that matters most:
+the browser tab must be the active window. Holding a button sends one slide change, not many.
 
 **Start over** (pair a different laptop, or pairing got stuck): hold **Forward + Back** together for 3 seconds.
 The LED flashes fast, the board forgets every paired device and restarts.

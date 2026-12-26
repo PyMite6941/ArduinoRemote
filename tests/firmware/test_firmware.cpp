@@ -261,13 +261,14 @@ static void long_name_is_shortened_in_advertising() {
   CHECK(fake::advertising.adv.short_name == "Matt's Presentatio");  // first 18 letters
 }
 
-static void buttons_type_arrow_keys() {
+static void buttons_type_slide_keys() {
   boot();
+  // Holding a button must not keep flipping slides: one key per press.
   fake::server->phoneConnects();                     // the laptop
-  fake::pin_level[0] = LOW;  runLoop(10);  fake::pin_level[0] = HIGH; runLoop(10);
+  fake::pin_level[0] = LOW;  runLoop(100); fake::pin_level[0] = HIGH; runLoop(10);  // held 1 s
   fake::pin_level[1] = LOW;  runLoop(10);
   const std::string up(8, '\0');
-  CHECK(keys() == (std::vector<std::string>{keyReport(0x4F), up, keyReport(0x50), up}));  // press, release
+  CHECK(keys() == (std::vector<std::string>{keyReport(0x4E), up, keyReport(0x4B), up}));  // Page Down, Page Up
 }
 
 static void no_keys_when_nothing_is_connected() {
@@ -353,7 +354,7 @@ static const Test TESTS[] = {
     {"pairs with no PIN", pairs_with_no_pin},
     {"shows up as a keyboard", shows_up_as_a_keyboard},
     {"long name is shortened in advertising", long_name_is_shortened_in_advertising},
-    {"buttons type Right/Left Arrow", buttons_type_arrow_keys},
+    {"buttons type Page Down / Page Up (slides)", buttons_type_slide_keys},
     {"no keys when nothing is connected", no_keys_when_nothing_is_connected},
     {"laptop and page can both connect", laptop_and_page_can_both_connect},
     {"pairing result is logged", pairing_result_is_logged},

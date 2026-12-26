@@ -27,8 +27,10 @@
  * Laptop pairing (no PIN, no app):
  *   - The board shows up as a Bluetooth keyboard. On the laptop open
  *     Bluetooth settings, choose "Add device", pick ArduinoRemote. Done.
- *   - Forward types Right Arrow, Back types Left Arrow (change KEY_FORWARD /
- *     KEY_BACK below, e.g. to Page Down / Page Up for slides).
+ *   - Made for presentations: Forward sends Page Down (next slide), Back
+ *     sends Page Up (previous slide), the same keys store-bought clickers
+ *     use. Works in PowerPoint, Google Slides, Keynote, Canva and PDF
+ *     viewers. Change KEY_FORWARD / KEY_BACK below for other uses.
  *   - The laptop remembers it ("bonded") and reconnects by itself.
  *   - Hold Forward + Back together for 3 seconds to forget every paired
  *     device (the LED flashes fast, then it restarts).
@@ -80,11 +82,14 @@ static const char CMD_RENAME_FAIL  = 'r'; // rename failed
 
 static const uint32_t DEBOUNCE_MS = 50;
 
-// Keys the laptop "sees" (USB HID usage codes). Common choices:
-//   0x4F Right Arrow   0x50 Left Arrow   0x4E Page Down   0x4B Page Up
-//   0x2C Space         0x28 Enter
-static const uint8_t KEY_FORWARD = 0x4F;  // Right Arrow
-static const uint8_t KEY_BACK    = 0x50;  // Left Arrow
+// Keys the laptop "sees" (USB HID usage codes). Page Down / Page Up are
+// what presentation clickers send: next / previous slide in PowerPoint,
+// Google Slides, Keynote and Canva, and next / previous page in PDF
+// viewers. Unlike the arrow keys, they don't move a selected text box
+// when you are still in edit mode. Other choices:
+//   0x4F Right Arrow   0x50 Left Arrow   0x2C Space   0x28 Enter
+static const uint8_t KEY_FORWARD = 0x4E;  // Page Down = next slide
+static const uint8_t KEY_BACK    = 0x4B;  // Page Up   = previous slide
 
 // Longest name that fits in the advertising packet next to the keyboard
 // info. Longer names still work; the scan list shows the first 18 letters.
