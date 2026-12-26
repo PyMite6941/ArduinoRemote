@@ -104,6 +104,10 @@ $ arduino-cli upload -p COM3 --fqbn esp32:esp32:makergo_c3_supermini firmware/Ar
 </table>
 <p>Example (Web Bluetooth): write a single byte <code>0x46</code> ('F') to the RX characteristic; the ESP32 notifies back <code>0x46</code> on the TX characteristic.</p>
 
+<h2>4.4. Pairing with a laptop</h2>
+<p>The remote is also a Bluetooth keyboard. Open your laptop's Bluetooth settings, choose <em>Add device</em> and pick <code>ArduinoRemote</code>. There's no PIN and no app. Forward types Right Arrow and Back types Left Arrow; change <code>KEY_FORWARD</code> / <code>KEY_BACK</code> in the sketch for Page Down / Page Up. The laptop remembers it and reconnects by itself.</p>
+<p>To start over, hold <strong>Forward + Back</strong> for 3 seconds: the board forgets every paired device and restarts. Remove the old pairing from your laptop's Bluetooth settings as well.</p>
+
 <h2>4.5. Renaming the device</h2>
 <p>
   The BLE device name is stored in ESP32 Preferences (NVS), so it survives reboot. Names must be 1&ndash;31 printable ASCII characters and cannot start or end with a space.
@@ -122,7 +126,8 @@ $ arduino-cli upload -p COM3 --fqbn esp32:esp32:makergo_c3_supermini firmware/Ar
   <li>Wait several seconds after flashing or renaming, then scan again.</li>
   <li>Choose the device advertising the <code>7f4f1234-...</code> service. Remove stale OS Bluetooth entries if discovery is inconsistent.</li>
   <li>The serial monitor at 115200 baud should print <code>Client connected</code>, followed by <code>RX command: F</code>, <code>B</code>, or <code>S</code>.</li>
-  <li>Forward / Back use the RX characteristic without a response, while TX notifications are optional.</li>
+  <li>Forward / Back write to the RX characteristic with a response, so a failed command shows up as an error instead of vanishing. TX notifications are optional.</li>
+  <li>Laptop says paired but keys do nothing after you reset the board: remove <code>ArduinoRemote</code> from the laptop's Bluetooth settings and pair again.</li>
 </ul>
 
 <h2>5. Repository layout</h2>

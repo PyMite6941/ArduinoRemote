@@ -15,6 +15,8 @@
 #include "fakes/Arduino.h"
 #include "fakes/Preferences.h"
 #include "fakes/BLEDevice.h"
+#include "fakes/host/ble_store.h"
+#include "fakes/BLEHIDDevice.h"
 
 // ---- storage for the fakes ----
 namespace fake {
@@ -28,6 +30,11 @@ int advertising_starts = 0;
 BLEServer* server = nullptr;
 BLEAdvertising advertising;
 std::string device_name;
+long next_random = 482913;
+Security security;
+BLESecurityCallbacks* security_callbacks = nullptr;
+int bond_store_clears = 0;
+BLEHIDDevice* hid_device = nullptr;
 void reset() {}
 }
 FakeSerial Serial;
@@ -60,13 +67,12 @@ static void boots_and_advertises_default_name() {
   boot();
   CHECK(fake::device_name == "ArduinoRemote");
   CHECK(fake::advertising.adv.name == "ArduinoRemote");
-  CHECK(fake::advertising.scan.name == "ArduinoRemote");
-  CHECK(fake::advertising.adv.service == "7f4f1234-1234-1234-1234-123456789abc");
+  CHECK(fake::advertising.scan.service == "7f4f1234-1234-1234-1234-123456789abc");
   CHECK(fake::advertising_starts == 1);
   CHECK(fake::server->services[0]->started);
   CHECK(ch(RX) && ch(TX) && ch(RN));
   CHECK(ch(TX)->props & BLECharacteristic::PROPERTY_NOTIFY);
-  CHECK(ch(TX)->descriptors.size() == 1);  // the CCCD, so phones can subscribe
+  CHECK(ch(TX)->descriptors.empty());  // NimBLE (the C3's stack) adds the CCCD itself
   CHECK(fake::pin_mode[0] == INPUT_PULLUP);
   CHECK(fake::pin_mode[1] == INPUT_PULLUP);
   CHECK(fake::pin_mode[10] == OUTPUT);
@@ -221,6 +227,111 @@ static void rename_reports_flash_write_failure() {
   CHECK(fake::restarts == 0);
 }
 
+// ---- laptop pairing (keyboard mode) ----
+static std::vector<std::string>& keys() { return fake::hid_device->input->notified; }
+static std::string keyReport(uint8_t key) { std::string r(8, '\0'); r[2] = (char)key; return r; }
+
+static void pairs_with_no_pin() {
+  boot();
+  CHECK(fake::security.iocap == ESP_IO_CAP_NONE);   // no screen or keypad
+  CHECK(fake::security.bonding);                    // laptop remembers it
+  CHECK(!fake::security.mitm);                      // no PIN ("Just Works")
+  CHECK(fake::security.sc);                         // still encrypted
+  CHECK(!serialHas("PIN:"));
+  CHECK(serialHas("No PIN needed"));
+}
+
+static void shows_up_as_a_keyboard() {
+  boot();
+  CHECK(fake::hid_device && fake::hid_device->started);
+  CHECK(fake::hid_device->report_id == 1);
+  CHECK(fake::hid_device->report_map.size() > 20);
+  CHECK(fake::hid_device->report_map[3] == 0x06);   // Usage (Keyboard)
+  CHECK(fake::advertising.adv.appearance == HID_KEYBOARD);
+  CHECK(fake::advertising.adv.service == "0x1812");  // HID service, so laptops list it
+  CHECK(fake::advertising.adv.name == "ArduinoRemote");
+  CHECK(fake::advertising.scan.service == "7f4f1234-1234-1234-1234-123456789abc");  // controller page
+}
+
+static void long_name_is_shortened_in_advertising() {
+  fake::nvs["arduinoremote/name"] = "Matt's Presentation Clicker";  // 27 letters
+  boot();
+  CHECK(fake::device_name == "Matt's Presentation Clicker");     // full name kept
+  CHECK(fake::advertising.adv.name.empty());
+  CHECK(fake::advertising.adv.short_name == "Matt's Presentatio");  // first 18 letters
+}
+
+static void buttons_type_arrow_keys() {
+  boot();
+  fake::server->phoneConnects();                     // the laptop
+  fake::pin_level[0] = LOW;  runLoop(10);  fake::pin_level[0] = HIGH; runLoop(10);
+  fake::pin_level[1] = LOW;  runLoop(10);
+  const std::string up(8, '\0');
+  CHECK(keys() == (std::vector<std::string>{keyReport(0x4F), up, keyReport(0x50), up}));  // press, release
+}
+
+static void no_keys_when_nothing_is_connected() {
+  boot();
+  fake::pin_level[0] = LOW;  runLoop(10);
+  CHECK(keys().empty());
+}
+
+static void laptop_and_page_can_both_connect() {
+  boot();
+  fake::server->phoneConnects();                     // laptop
+  int starts = fake::advertising_starts;
+  fake::server->phoneConnects();                     // controller page
+  CHECK(fake::advertising_starts == starts + 1);     // still advertising for the next one
+  fake::server->phoneDisconnects();                  // page closes
+  CHECK(fake::pin_out[10] == HIGH);                  // laptop still connected
+  fake::pin_level[0] = LOW;  runLoop(10);
+  CHECK(keys().size() == 2);                         // keys still reach the laptop
+  fake::server->phoneDisconnects();
+  CHECK(fake::pin_out[10] == LOW);
+}
+
+static void pairing_result_is_logged() {
+  boot();
+  ble_gap_conn_desc ok{}; ok.sec_state.encrypted = 1; ok.sec_state.bonded = 1;
+  fake::security_callbacks->onAuthenticationComplete(&ok);
+  CHECK(serialHas("Paired and remembered"));
+  ble_gap_conn_desc bad{};
+  fake::security_callbacks->onAuthenticationComplete(&bad);
+  CHECK(serialHas("Pairing failed"));
+}
+
+static void holding_both_buttons_forgets_paired_devices() {
+  boot();
+  fake::pin_level[0] = LOW;
+  fake::pin_level[1] = LOW;
+  runLoop(250);                                    // 2.5 s: not yet
+  CHECK(fake::bond_store_clears == 0);
+  CHECK(fake::restarts == 0);
+  runLoop(60);                                     // past 3 s
+  CHECK(fake::bond_store_clears == 1);
+  CHECK(fake::restarts == 1);
+}
+
+static void letting_go_early_cancels_the_reset() {
+  boot();
+  fake::pin_level[0] = LOW;
+  fake::pin_level[1] = LOW;
+  runLoop(200);                                    // 2 s
+  fake::pin_level[1] = HIGH;                       // let go of Back
+  runLoop(10);
+  fake::pin_level[1] = LOW;                        // press again: timer starts over
+  runLoop(200);
+  CHECK(fake::bond_store_clears == 0);
+  CHECK(fake::restarts == 0);
+}
+
+static void one_button_held_never_resets() {
+  boot();
+  fake::pin_level[0] = LOW;
+  runLoop(500);                                    // 5 s on Forward alone
+  CHECK(fake::bond_store_clears == 0);
+}
+
 // ---- runner ----
 struct Test { const char* name; void (*fn)(); };
 static const Test TESTS[] = {
@@ -239,6 +350,16 @@ static const Test TESTS[] = {
     {"rename accepts 31 characters", rename_accepts_31_characters},
     {"rename rejects bad names", rename_rejects_bad_names},
     {"rename reports a flash write failure", rename_reports_flash_write_failure},
+    {"pairs with no PIN", pairs_with_no_pin},
+    {"shows up as a keyboard", shows_up_as_a_keyboard},
+    {"long name is shortened in advertising", long_name_is_shortened_in_advertising},
+    {"buttons type Right/Left Arrow", buttons_type_arrow_keys},
+    {"no keys when nothing is connected", no_keys_when_nothing_is_connected},
+    {"laptop and page can both connect", laptop_and_page_can_both_connect},
+    {"pairing result is logged", pairing_result_is_logged},
+    {"holding both buttons 3 s forgets paired devices", holding_both_buttons_forgets_paired_devices},
+    {"letting go early cancels the reset", letting_go_early_cancels_the_reset},
+    {"one button held never resets", one_button_held_never_resets},
 };
 
 int main() {

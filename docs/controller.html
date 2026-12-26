@@ -123,6 +123,12 @@
   <p class="hint">Tap &ldquo;Connect&rdquo; and choose <code>ArduinoRemote</code>.<br>
   Press Forward / Back to send commands over BLE.<br>
   Presses of the board's physical buttons appear in the log.</p>
+
+  <p class="hint"><strong>Just want it on your laptop?</strong> You don't need this page:
+  open Bluetooth settings, Add device, pick <code>ArduinoRemote</code> (no PIN).
+  Forward types &rarr;, Back types &larr;.<br>
+  <strong>Start over:</strong> hold Forward + Back on the board for 3 seconds, then remove
+  the old pairing in your Bluetooth settings.</p>
 </div>
 
 <script>
@@ -174,6 +180,14 @@ function enableControls(en) {
   btnRename.disabled = !en;
   renameInput.disabled = !en;
   connectBtn.textContent = en ? 'Connected - disconnect' : 'Connect to ArduinoRemote';
+}
+
+// Ask the board to confirm each write, so a failed command shows an error
+// instead of vanishing.
+function writeWithResponse(characteristic, data) {
+  return characteristic.writeValueWithResponse
+    ? characteristic.writeValueWithResponse(data)
+    : characteristic.writeValue(data);
 }
 
 function clearConnection() {
@@ -256,10 +270,7 @@ function send(cmdChar) {
   const data = new Uint8Array([cmdChar.charCodeAt(0)]);
   if (txChar) pendingEchoes++;
   log('Sent ' + CMD_NAMES[cmdChar]);
-  const write = rxChar.writeValueWithoutResponse
-    ? rxChar.writeValueWithoutResponse(data)
-    : rxChar.writeValue(data);
-  write.catch(err => {
+  writeWithResponse(rxChar, data).catch(err => {
     console.error('write failed', err);
     setStatus('Command failed: ' + err.message, 'disconnected');
   });

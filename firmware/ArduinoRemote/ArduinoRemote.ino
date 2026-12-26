@@ -23,6 +23,15 @@
  *   - The docs/controller.html Web Bluetooth page (works on Chrome/Edge over HTTPS)
  *   - nRF Connect (iOS/Android)
  *   - Any BLE central that writes to the RX characteristic
+ *
+ * Laptop pairing (no PIN, no app):
+ *   - The board shows up as a Bluetooth keyboard. On the laptop open
+ *     Bluetooth settings, choose "Add device", pick ArduinoRemote. Done.
+ *   - Forward types Right Arrow, Back types Left Arrow (change KEY_FORWARD /
+ *     KEY_BACK below, e.g. to Page Down / Page Up for slides).
+ *   - The laptop remembers it ("bonded") and reconnects by itself.
+ *   - Hold Forward + Back together for 3 seconds to forget every paired
+ *     device (the LED flashes fast, then it restarts).
  */
 
 #include <Arduino.h>
@@ -33,6 +42,11 @@
 #include <BLECharacteristic.h>
 #include <BLE2902.h>
 #include <BLEAdvertising.h>
+#include <BLESecurity.h>
+#include <BLEHIDDevice.h>
+#if defined(CONFIG_NIMBLE_ENABLED)
+#include <host/ble_store.h>   // ble_store_clear(): forget paired devices (NimBLE)
+#endif
 
 // ===========================================================================
 // CONFIG
@@ -66,10 +80,25 @@ static const char CMD_RENAME_FAIL  = 'r'; // rename failed
 
 static const uint32_t DEBOUNCE_MS = 50;
 
+// Keys the laptop "sees" (USB HID usage codes). Common choices:
+//   0x4F Right Arrow   0x50 Left Arrow   0x4E Page Down   0x4B Page Up
+//   0x2C Space         0x28 Enter
+static const uint8_t KEY_FORWARD = 0x4F;  // Right Arrow
+static const uint8_t KEY_BACK    = 0x50;  // Left Arrow
+
+// Longest name that fits in the advertising packet next to the keyboard
+// info. Longer names still work; the scan list shows the first 18 letters.
+static const size_t MAX_ADVERTISED_NAME_LEN = 18;
+
+// Hold Forward + Back together this long to forget all paired devices.
+static const uint32_t RESET_HOLD_MS = 3000;
+
 // Forward declarations
 static void handleCommand(char cmd);
 static void restartWithNewName();
 static bool isValidDeviceName(const char* name, size_t length);
+static void reportPairing(bool ok, bool bonded);
+static void checkPairingReset(uint32_t now);
 struct Button;
 static void checkButton(Button& b, uint32_t now);
 
@@ -86,12 +115,50 @@ static BLECharacteristic* pRenameChar = nullptr;
 // loop(), so they are volatile: the compiler must re-read them every time
 // instead of keeping a stale copy in a register.
 static volatile bool deviceConnected = false;
+static volatile int connectionCount = 0;          // laptop + controller page can both be connected
 static bool oldDeviceConnected = false;           // only touched in loop()
 static volatile bool pendingRestart = false;
 static volatile uint32_t renameRestartAt = 0;
 
 // Device name (loaded from Preferences, mutable)
 static char deviceName[32] = {0};
+
+// Keyboard (HID) part: the laptop reads key presses from this characteristic
+static BLEHIDDevice* hid = nullptr;
+static BLECharacteristic* pKeyInput = nullptr;
+static const uint8_t KEYBOARD_REPORT_ID = 1;
+
+// Describes a standard keyboard to the laptop: 1 byte of modifier keys
+// (Ctrl, Shift...), 1 reserved byte, then up to 6 keys held at once.
+static const uint8_t HID_REPORT_MAP[] = {
+  0x05, 0x01,        // Usage Page (Generic Desktop)
+  0x09, 0x06,        // Usage (Keyboard)
+  0xA1, 0x01,        // Collection (Application)
+  0x85, KEYBOARD_REPORT_ID, //   Report ID (1)
+  0x05, 0x07,        //   Usage Page (Keyboard/Keypad)
+  0x19, 0xE0,        //   Usage Minimum (Left Control)
+  0x29, 0xE7,        //   Usage Maximum (Right GUI)
+  0x15, 0x00,        //   Logical Minimum (0)
+  0x25, 0x01,        //   Logical Maximum (1)
+  0x75, 0x01,        //   Report Size (1)
+  0x95, 0x08,        //   Report Count (8)
+  0x81, 0x02,        //   Input (Data, Variable, Absolute): modifier bits
+  0x95, 0x01,        //   Report Count (1)
+  0x75, 0x08,        //   Report Size (8)
+  0x81, 0x01,        //   Input (Constant): reserved byte
+  0x95, 0x06,        //   Report Count (6)
+  0x75, 0x08,        //   Report Size (8)
+  0x15, 0x00,        //   Logical Minimum (0)
+  0x25, 0x65,        //   Logical Maximum (101)
+  0x05, 0x07,        //   Usage Page (Keyboard/Keypad)
+  0x19, 0x00,        //   Usage Minimum (0)
+  0x29, 0x65,        //   Usage Maximum (101)
+  0x81, 0x00,        //   Input (Data, Array): the keys
+  0xC0               // End Collection
+};
+
+// When both buttons started being held together (0 = not held)
+static uint32_t bothHeldSince = 0;
 
 // Preferences (NVS)
 static Preferences preferences;
@@ -117,45 +184,58 @@ Button btnBack    = {BUTTON_BACK_PIN,    CMD_BACK,    "BACK",    0, HIGH, HIGH};
 class ServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* s) override {
     (void)s;
+    connectionCount = connectionCount + 1;
     deviceConnected = true;
     if (LED_PIN != 255) digitalWrite(LED_PIN, HIGH);
     Serial.println("[BLE] Client connected");
+    // Keep advertising, so the controller page can still connect while the
+    // laptop is connected as a keyboard.
+    BLEDevice::startAdvertising();
   }
   void onDisconnect(BLEServer* s) override {
     (void)s;
-    deviceConnected = false;
-    if (LED_PIN != 255) digitalWrite(LED_PIN, LOW);
+    if (connectionCount > 0) connectionCount = connectionCount - 1;
+    deviceConnected = connectionCount > 0;
+    if (!deviceConnected && LED_PIN != 255) digitalWrite(LED_PIN, LOW);
     Serial.println("[BLE] Client disconnected");
   }
 };
 
 // ===========================================================================
-// BLE security / pairing callbacks (accept "Just Works" pairing)
+// BLE security / pairing callbacks ("Just Works": no PIN)
+//
+// The board has no screen or keypad, so pairing needs no PIN. The link is
+// still encrypted, and the laptop saves the pairing (bonding) so it
+// reconnects by itself next time.
 // ===========================================================================
 class SecurityCallbacks : public BLESecurityCallbacks {
-  uint32_t onPassKeyRequest() override {
-    Serial.println("[BLE] Passkey request - using 000000");
-    return 0;
-  }
-  void onPassKeyNotify(uint32_t pass_key) override {
-    (void)pass_key;
-    Serial.println("[BLE] Passkey notified");
-  }
-  bool onSecurityRequest() override {
-    Serial.println("[BLE] Security request - accepting pairing");
-    return true;
-  }
-  bool onConfirmPIN(uint32_t pin) override {
-    (void)pin;
-    Serial.println("[BLE] Pairing confirm requested (Just Works)");
-    return true;
-  }
+  uint32_t onPassKeyRequest() override { return 0; }
+  void onPassKeyNotify(uint32_t pass_key) override { (void)pass_key; }
+  bool onSecurityRequest() override { return true; }
+  bool onConfirmPIN(uint32_t pin) override { (void)pin; return true; }
   bool onAuthorizationRequest(uint16_t connHandle, uint16_t attrHandle, bool isRead) override {
     (void)connHandle; (void)attrHandle; (void)isRead;
-    Serial.println("[BLE] Authorization request - granting");
     return true;
   }
+#if defined(CONFIG_NIMBLE_ENABLED)
+  void onAuthenticationComplete(ble_gap_conn_desc* desc) override {
+    // "authenticated" stays 0 with Just Works (no PIN), so only check encryption
+    reportPairing(desc->sec_state.encrypted, desc->sec_state.bonded);
+  }
+#elif defined(CONFIG_BLUEDROID_ENABLED)
+  void onAuthenticationComplete(esp_ble_auth_cmpl_t desc) override {
+    reportPairing(desc.success, desc.success);
+  }
+#endif
 };
+
+static void reportPairing(bool ok, bool bonded) {
+  if (ok) {
+    Serial.println(bonded ? "[PAIR] Paired and remembered" : "[PAIR] Paired (not remembered)");
+  } else {
+    Serial.println("[PAIR] Pairing failed or cancelled");
+  }
+}
 
 // ===========================================================================
 // RX characteristic callbacks (host writes commands to the ESP32)
@@ -283,6 +363,57 @@ static bool isValidDeviceName(const char* name, size_t length) {
   return true;
 }
 
+// "Type" one key on the laptop: send it pressed, then released.
+static void sendKey(uint8_t key) {
+  if (!deviceConnected || !pKeyInput) return;
+  uint8_t report[8] = {0, 0, key, 0, 0, 0, 0, 0};
+  pKeyInput->setValue(report, sizeof(report));
+  pKeyInput->notify();
+  delay(8);
+  uint8_t released[8] = {0};
+  pKeyInput->setValue(released, sizeof(released));
+  pKeyInput->notify();
+}
+
+// Forget every paired phone/computer, then restart.
+static void forgetPairedDevices() {
+  Serial.println("[PAIR] Forgetting all paired devices");
+#if defined(CONFIG_NIMBLE_ENABLED)
+  ble_store_clear();
+#elif defined(CONFIG_BLUEDROID_ENABLED)
+  int count = esp_ble_get_bond_device_num();
+  if (count > 0) {
+    esp_ble_bond_dev_t* list = (esp_ble_bond_dev_t*)malloc(sizeof(esp_ble_bond_dev_t) * count);
+    if (list) {
+      esp_ble_get_bond_device_list(&count, list);
+      for (int i = 0; i < count; i++) esp_ble_remove_bond_device(list[i].bd_addr);
+      free(list);
+    }
+  }
+#endif
+  blinkLED(5, 60);
+  Serial.println("[PAIR] Done. Restarting; remove the old pairing from your phone's Bluetooth settings");
+  delay(100);
+  ESP.restart();
+}
+
+// Watch for Forward + Back held together for RESET_HOLD_MS.
+static void checkPairingReset(uint32_t now) {
+  const bool both = digitalRead(BUTTON_FORWARD_PIN) == LOW && digitalRead(BUTTON_BACK_PIN) == LOW;
+  if (!both) {
+    bothHeldSince = 0;
+    return;
+  }
+  if (bothHeldSince == 0) {
+    bothHeldSince = now ? now : 1;
+    return;
+  }
+  if (now - bothHeldSince >= RESET_HOLD_MS) {
+    bothHeldSince = 0;
+    forgetPairedDevices();
+  }
+}
+
 // Restart the device so it boots with the new BLE name.
 static void restartWithNewName() {
   Serial.print("[BLE] Restarting with new name: ");
@@ -325,9 +456,10 @@ void setup() {
   BLEDevice::init(deviceName);
   BLEDevice::setMTU(247);
 
-  // Configure security parameters so OS pairing (Just Works) succeeds
-  BLESecurity::setAuthenticationMode(ESP_LE_AUTH_NO_BOND);
-  BLESecurity::setCapability(ESP_IO_CAP_NONE);
+  // --- Pairing: no PIN ("Just Works"), encrypted, remembered ---
+  BLESecurity* security = new BLESecurity();
+  security->setCapability(ESP_IO_CAP_NONE);           // no screen, no keypad
+  security->setAuthenticationMode(true, false, true); // bond, no PIN, Secure Connections
 
   BLEDevice::setSecurityCallbacks(new SecurityCallbacks());
   pServer = BLEDevice::createServer();
@@ -360,14 +492,33 @@ void setup() {
 
   pService->start();
 
-  // --- Explicit advertisement data so the device NAME shows in the Bluetooth menu ---
-  BLEAdvertisementData advData;
-  advData.setFlags(0x06);  // General discoverable + BR/EDR not supported
-  advData.setName(deviceName);  // <-- this makes the name appear in the scan list
-  advData.setCompleteServices(BLEUUID(String(SERVICE_UUID)));
+  // --- Keyboard (HID over GATT): what makes it pair like a normal keyboard ---
+  hid = new BLEHIDDevice(pServer);
+  pKeyInput = hid->inputReport(KEYBOARD_REPORT_ID);
+  hid->manufacturer();
+  hid->manufacturer(String("ArduinoRemote"));
+  hid->pnp(0x02, 0xE502, 0xA111, 0x0210);   // ID numbers the laptop shows; any values work
+  hid->hidInfo(0x00, 0x01);                 // country 0, "remote wake" supported
+  hid->reportMap((uint8_t*)HID_REPORT_MAP, sizeof(HID_REPORT_MAP));
+  hid->startServices();
+  hid->setBatteryLevel(100);
 
+  // --- Advertising: tell laptops "I'm a keyboard called <name>" ---
+  // One advertising packet holds 31 bytes. Flags (3) + appearance (4) +
+  // keyboard service (4) leave room for an 18-letter name.
+  BLEAdvertisementData advData;
+  advData.setFlags(0x06);                         // discoverable, BLE only
+  advData.setAppearance(HID_KEYBOARD);            // laptop shows a keyboard icon
+  advData.setCompleteServices(BLEUUID((uint16_t)0x1812));  // HID service
+  if (strlen(deviceName) <= MAX_ADVERTISED_NAME_LEN) {
+    advData.setName(deviceName);
+  } else {
+    advData.setShortName(String(deviceName).substring(0, MAX_ADVERTISED_NAME_LEN));
+  }
+
+  // Scan response (a second 31-byte packet): our own service, so the
+  // controller page can find the board.
   BLEAdvertisementData scanData;
-  scanData.setName(deviceName);  // name also in scan response (Windows reads this)
   scanData.setCompleteServices(BLEUUID(String(SERVICE_UUID)));
 
   BLEAdvertising* pAdvertising = BLEDevice::getAdvertising();
@@ -380,6 +531,7 @@ void setup() {
 
   Serial.print("BLE advertising started. Connect to ");
   Serial.println(deviceName);
+  Serial.println("On your laptop: Bluetooth settings > Add device > pick it. No PIN needed.");
   blinkLED(2, 150);
 }
 
@@ -406,6 +558,7 @@ void loop() {
 
   // Scan buttons with debounce
   uint32_t now = millis();
+  checkPairingReset(now);
   checkButton(btnForward, now);
   checkButton(btnBack, now);
 
@@ -427,6 +580,7 @@ static void checkButton(Button& b, uint32_t now) {
         Serial.print("[BUTTON] ");
         Serial.println(b.name);
         sendNotify(b.cmd);
+        sendKey(b.cmd == CMD_FORWARD ? KEY_FORWARD : KEY_BACK);
         handleCommand(b.cmd);
         blinkLED(1, 80);
       }

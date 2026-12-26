@@ -15,6 +15,16 @@ class Preferences {
     auto it = fake::nvs.find(ns_ + "/" + key);
     return it == fake::nvs.end() ? def : String(it->second);
   }
+  uint32_t getUInt(const char* key, uint32_t def) {
+    auto it = fake::nvs.find(ns_ + "/" + key);
+    return it == fake::nvs.end() ? def : (uint32_t)std::stoul(it->second);
+  }
+  size_t putUInt(const char* key, uint32_t value) {
+    if (ro_ || fake::nvs_fail_writes) return 0;
+    fake::nvs[ns_ + "/" + key] = std::to_string(value);
+    return 4;
+  }
+  bool remove(const char* key) { return !ro_ && fake::nvs.erase(ns_ + "/" + key) > 0; }
   size_t putString(const char* key, const char* value) {
     if (ro_ || fake::nvs_fail_writes) return 0;
     fake::nvs[ns_ + "/" + key] = value;
