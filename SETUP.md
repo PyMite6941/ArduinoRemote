@@ -81,7 +81,12 @@ The laptop remembers the remote and reconnects by itself whenever the board is o
 | PDF slides | Open full screen | next / previous page |
 
 Click once inside the slideshow window first, so it has the keyboard. In Google Slides that matters most:
-the browser tab must be the active window. Holding a button sends one slide change, not many.
+the browser tab must be the active window. Holding Forward sends one slide change, not many.
+
+**Black screen:** hold **Back** for about 1 second. The board sends **B**, which blacks out the screen in
+PowerPoint, Google Slides and Keynote, so everyone looks at you. Hold Back again to bring the slide back.
+A quick tap on Back still goes to the previous slide (it acts when you let go, so it can tell a tap from a hold).
+Want a white screen instead? Set `KEY_BLACKOUT = 0x1A` (W) in the sketch.
 
 **Start over** (pair a different laptop, or pairing got stuck): hold **Forward + Back** together for 3 seconds.
 The LED flashes fast, the board forgets every paired device and restarts.
