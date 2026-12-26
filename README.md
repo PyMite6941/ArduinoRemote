@@ -1,6 +1,6 @@
 # ArduinoRemote
 
-ESP32-C3 SuperMini Bluetooth Low Energy remote control. Two buttons &mdash; **Forward** and **Back** &mdash; work as a Bluetooth keyboard on any laptop (Right / Left Arrow, no PIN), and also send single-character commands over BLE to a phone, tablet, or computer. The board also accepts commands written to it over BLE.
+ESP32-C3 SuperMini Bluetooth Low Energy remote control. Two buttons &mdash; **Forward** and **Back** &mdash; work as a Bluetooth presentation clicker on any laptop (next / previous slide in PowerPoint, Google Slides, Keynote and more; no PIN), and also send single-character commands over BLE to a phone, tablet, or computer. The board also accepts commands written to it over BLE.
 
 ## What's in this repo
 
@@ -47,7 +47,7 @@ Replace `COM3` with your serial port. Or open the `.ino` in the Arduino IDE, pic
 
 The remote is also a Bluetooth keyboard (HID over GATT), so a laptop pairs with it from its normal Bluetooth settings, with no PIN and no app ("Just Works", encrypted, bonded).
 
-- Forward types Right Arrow, Back types Left Arrow. Change `KEY_FORWARD` / `KEY_BACK` in the sketch (Page Down `0x4E` / Page Up `0x4B` for slide clickers).
+- Forward sends Page Down (next slide), Back sends Page Up (previous slide), like store-bought clickers. Works in PowerPoint, Google Slides, Keynote, Canva and PDF viewers. Change `KEY_FORWARD` / `KEY_BACK` in the sketch for other uses (Right Arrow `0x4F`, Left Arrow `0x50`).
 - The laptop remembers it and reconnects on its own.
 - The custom service above still works at the same time, so the controller page can connect while the laptop is paired.
 - **Reset:** hold Forward + Back for 3 seconds to forget all paired devices. Remove the old pairing from the laptop's Bluetooth settings too.
