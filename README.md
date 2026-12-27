@@ -48,6 +48,7 @@ Replace `COM3` with your serial port. Or open the `.ino` in the Arduino IDE, pic
 The remote is also a Bluetooth keyboard (HID over GATT), so a laptop pairs with it from its normal Bluetooth settings, with no PIN and no app ("Just Works", encrypted, bonded).
 
 - Forward sends Page Down (next slide), Back sends Page Up (previous slide), like store-bought clickers. Works in PowerPoint, Google Slides, Keynote, Canva and PDF viewers. Change `KEY_FORWARD` / `KEY_BACK` in the sketch for other uses (Right Arrow `0x4F`, Left Arrow `0x50`).
+- Hold Back for about 1 second to black out the screen (sends B; hold again to return). A tap on Back acts on release. `LONG_PRESS_MS` and `KEY_BLACKOUT` set the timing and key.
 - The laptop remembers it and reconnects on its own.
 - The custom service above still works at the same time, so the controller page can connect while the laptop is paired.
 - **Reset:** hold Forward + Back for 3 seconds to forget all paired devices. Remove the old pairing from the laptop's Bluetooth settings too.

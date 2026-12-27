@@ -31,6 +31,9 @@
  *     sends Page Up (previous slide), the same keys store-bought clickers
  *     use. Works in PowerPoint, Google Slides, Keynote, Canva and PDF
  *     viewers. Change KEY_FORWARD / KEY_BACK below for other uses.
+ *   - Hold Back for about 1 second to black out the screen (the B key in
+ *     PowerPoint, Google Slides and Keynote). Hold it again to bring the
+ *     slide back. A quick tap on Back still goes to the previous slide.
  *   - The laptop remembers it ("bonded") and reconnects by itself.
  *   - Hold Forward + Back together for 3 seconds to forget every paired
  *     device (the LED flashes fast, then it restarts).
@@ -90,6 +93,12 @@ static const uint32_t DEBOUNCE_MS = 50;
 //   0x4F Right Arrow   0x50 Left Arrow   0x2C Space   0x28 Enter
 static const uint8_t KEY_FORWARD = 0x4E;  // Page Down = next slide
 static const uint8_t KEY_BACK    = 0x4B;  // Page Up   = previous slide
+
+// Holding Back this long sends KEY_BLACKOUT instead of KEY_BACK.
+// "B" blacks the screen in a PowerPoint, Google Slides or Keynote slideshow
+// (press again to come back). Use 0x1A ("W") for a white screen instead.
+static const uint32_t LONG_PRESS_MS = 700;
+static const uint8_t KEY_BLACKOUT   = 0x05;  // B
 
 // Longest name that fits in the advertising packet next to the keyboard
 // info. Longer names still work; the scan list shows the first 18 letters.
@@ -175,13 +184,17 @@ struct Button {
   uint8_t pin;
   char cmd;
   const char* name;
+  bool hasLongPress;          // Back: act on release, or after LONG_PRESS_MS
   uint32_t lastDebounceTime;
   int lastState;
   int currentState;
+  uint32_t pressedAt;         // when the (debounced) press started
+  bool longDone;              // long-press action already sent for this press
+  bool partOfCombo;           // other button was down too: skip this press
 };
 
-Button btnForward = {BUTTON_FORWARD_PIN, CMD_FORWARD, "FORWARD", 0, HIGH, HIGH};
-Button btnBack    = {BUTTON_BACK_PIN,    CMD_BACK,    "BACK",    0, HIGH, HIGH};
+Button btnForward = {BUTTON_FORWARD_PIN, CMD_FORWARD, "FORWARD", false, 0, HIGH, HIGH, 0, false, false};
+Button btnBack    = {BUTTON_BACK_PIN,    CMD_BACK,    "BACK",    true,  0, HIGH, HIGH, 0, false, false};
 
 // ===========================================================================
 // BLE server callbacks
@@ -571,24 +584,50 @@ void loop() {
 }
 
 // Read one button, debounced, active LOW
+// A normal (short) press: tell the phone, type the key, blink.
+static void shortPress(Button& b) {
+  Serial.print("[BUTTON] ");
+  Serial.println(b.name);
+  sendNotify(b.cmd);
+  sendKey(b.cmd == CMD_FORWARD ? KEY_FORWARD : KEY_BACK);
+  handleCommand(b.cmd);
+  blinkLED(1, 80);
+}
+
+// Read one button, debounced, active LOW.
+//   Forward: acts the moment it's pressed (fastest for "next slide").
+//   Back:    a tap acts when released; held for LONG_PRESS_MS it sends the
+//            blackout key instead, once. If the other button is pressed at
+//            the same time (the reset gesture), Back does nothing.
 static void checkButton(Button& b, uint32_t now) {
   int reading = digitalRead(b.pin);  // LOW = pressed
+  Button& other = (&b == &btnForward) ? btnBack : btnForward;
 
   if (reading != b.lastState) {
     b.lastDebounceTime = now;
   }
 
-  if ((now - b.lastDebounceTime) > DEBOUNCE_MS) {
-    if (reading != b.currentState) {
-      b.currentState = reading;
-      if (b.currentState == LOW) {
-        Serial.print("[BUTTON] ");
-        Serial.println(b.name);
-        sendNotify(b.cmd);
-        sendKey(b.cmd == CMD_FORWARD ? KEY_FORWARD : KEY_BACK);
-        handleCommand(b.cmd);
-        blinkLED(1, 80);
-      }
+  if ((now - b.lastDebounceTime) > DEBOUNCE_MS && reading != b.currentState) {
+    b.currentState = reading;
+    if (b.currentState == LOW) {                     // just pressed
+      b.pressedAt = now;
+      b.longDone = false;
+      b.partOfCombo = digitalRead(other.pin) == LOW;
+      if (!b.hasLongPress) shortPress(b);
+    } else if (b.hasLongPress && !b.longDone && !b.partOfCombo) {
+      shortPress(b);                                 // released after a tap
+    }
+  }
+
+  if (b.hasLongPress && b.currentState == LOW) {
+    if (digitalRead(other.pin) == LOW) b.partOfCombo = true;
+    if (!b.longDone && !b.partOfCombo && now - b.pressedAt >= LONG_PRESS_MS) {
+      b.longDone = true;
+      Serial.print("[BUTTON] ");
+      Serial.print(b.name);
+      Serial.println(" (hold): blackout");
+      sendKey(KEY_BLACKOUT);
+      blinkLED(2, 60);
     }
   }
 

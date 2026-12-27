@@ -131,6 +131,9 @@ static void back_button_sends_B() {
   boot();
   fake::server->phoneConnects();
   fake::pin_level[1] = LOW;
+  runLoop(10);                                     // 100 ms tap
+  CHECK(sent().empty());                           // Back acts on release (it might be a hold)
+  fake::pin_level[1] = HIGH;
   runLoop(10);
   CHECK(sent() == std::vector<std::string>{"B"});
 }
@@ -266,9 +269,40 @@ static void buttons_type_slide_keys() {
   // Holding a button must not keep flipping slides: one key per press.
   fake::server->phoneConnects();                     // the laptop
   fake::pin_level[0] = LOW;  runLoop(100); fake::pin_level[0] = HIGH; runLoop(10);  // held 1 s
-  fake::pin_level[1] = LOW;  runLoop(10);
+  fake::pin_level[1] = LOW;  runLoop(10);  fake::pin_level[1] = HIGH; runLoop(10);   // tap Back
   const std::string up(8, '\0');
   CHECK(keys() == (std::vector<std::string>{keyReport(0x4E), up, keyReport(0x4B), up}));  // Page Down, Page Up
+}
+
+static void holding_back_blacks_out_the_screen() {
+  boot();
+  fake::server->phoneConnects();
+  fake::pin_level[1] = LOW;
+  runLoop(60);                                     // 600 ms: still could be a tap
+  CHECK(keys().empty());
+  runLoop(20);                                     // past 700 ms
+  const std::string up(8, '\0');
+  CHECK(keys() == (std::vector<std::string>{keyReport(0x05), up}));  // B = blackout
+  CHECK(serialHas("blackout"));
+  runLoop(200);                                    // keep holding: no repeats
+  fake::pin_level[1] = HIGH;
+  runLoop(10);                                     // let go: no Page Up after a hold
+  CHECK(keys().size() == 2);
+  CHECK(sent().empty());
+}
+
+static void back_held_with_forward_does_nothing() {
+  boot();
+  fake::server->phoneConnects();
+  fake::pin_level[0] = LOW;                        // Forward first...
+  runLoop(10);
+  fake::pin_level[1] = LOW;                        // ...then Back, held 2 s
+  runLoop(200);
+  fake::pin_level[1] = HIGH;
+  fake::pin_level[0] = HIGH;
+  runLoop(10);
+  const std::string up(8, '\0');
+  CHECK(keys() == (std::vector<std::string>{keyReport(0x4E), up}));  // only Forward's Page Down
 }
 
 static void no_keys_when_nothing_is_connected() {
@@ -355,6 +389,8 @@ static const Test TESTS[] = {
     {"shows up as a keyboard", shows_up_as_a_keyboard},
     {"long name is shortened in advertising", long_name_is_shortened_in_advertising},
     {"buttons type Page Down / Page Up (slides)", buttons_type_slide_keys},
+    {"holding Back about 1 s blacks out the screen", holding_back_blacks_out_the_screen},
+    {"Back held together with Forward does nothing", back_held_with_forward_does_nothing},
     {"no keys when nothing is connected", no_keys_when_nothing_is_connected},
     {"laptop and page can both connect", laptop_and_page_can_both_connect},
     {"pairing result is logged", pairing_result_is_logged},
